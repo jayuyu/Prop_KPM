@@ -1,0 +1,378 @@
+package com.gaiji.ctrl;
+
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.os.Bundle;
+import android.util.Base64;
+import android.util.Log;
+import android.view.ViewGroup;
+import android.webkit.ConsoleMessage;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+
+/**
+ * 控制台：WebView 加载 assets/console.html，通过 Native 桥读写配置并调用 root 助手。
+ */
+public class MainActivity extends Activity {
+
+    private static final String TAG = "GaijiCtrl";
+    private static final String[] CTXS = {
+            "u:object_r:build_prop:s0",
+            "u:object_r:system_prop:s0",
+            "u:object_r:default_prop:s0"
+    };
+
+    private WebView web;
+    private final Map<String, String> iconCache = new HashMap<>();
+    private final StringBuilder logBuf = new StringBuilder();
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        getWindow().setStatusBarColor(0xFFFBFAF9);
+        getWindow().getDecorView().setSystemUiVisibility(
+                android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+        web = new WebView(this);
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setAllowFileAccess(true);
+        web.setBackgroundColor(0xFFFBFAF9);
+        web.addJavascriptInterface(new Bridge(), "Native");
+        web.setWebViewClient(new WebViewClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onConsoleMessage(ConsoleMessage m) {
+                Log.d(TAG, "js: " + m.message() + " @" + m.lineNumber());
+                return true;
+            }
+        });
+        setContentView(web, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        web.loadUrl("file:///android_asset/console.html");
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (web != null && web.canGoBack()) web.goBack();
+        else super.onBackPressed();
+    }
+
+    // ------------------------------------------------------------------ bridge
+
+    class Bridge {
+
+        @JavascriptInterface
+        public String apps() {
+            try {
+                JSONArray out = new JSONArray();
+                PackageManager pm = getPackageManager();
+                Set<String> shown = new HashSet<>();
+                Intent main = new Intent(Intent.ACTION_MAIN);
+                main.addCategory(Intent.CATEGORY_LAUNCHER);
+                List<ResolveInfo> acts = pm.queryIntentActivities(main, 0);
+                List<ApplicationInfo> list = new ArrayList<>();
+                for (ResolveInfo ri : acts) {
+                    if (ri.activityInfo == null || ri.activityInfo.applicationInfo == null) continue;
+                    ApplicationInfo ai = ri.activityInfo.applicationInfo;
+                    if (!shown.add(ai.packageName)) continue;
+                    list.add(ai);
+                }
+                Collections.sort(list, new Comparator<ApplicationInfo>() {
+                    @Override
+                    public int compare(ApplicationInfo a, ApplicationInfo b) {
+                        return a.packageName.compareToIgnoreCase(b.packageName);
+                    }
+                });
+                for (ApplicationInfo ai : list) {
+                    JSONObject o = new JSONObject();
+                    o.put("pkg", ai.packageName);
+                    o.put("label", String.valueOf(pm.getApplicationLabel(ai)));
+                    o.put("icon", icon(ai));
+                    out.put(o);
+                }
+                return out.toString();
+            } catch (Throwable t) {
+                Log.e(TAG, "apps failed", t);
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public String props() {
+            try {
+                JSONArray out = new JSONArray();
+                Process p = Runtime.getRuntime().exec("getprop");
+                BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+                String line;
+                while ((line = r.readLine()) != null) {
+                    int a = line.indexOf('[');
+                    int b = line.indexOf("]: [");
+                    if (a != 0 || b < 0) continue;
+                    String k = line.substring(1, b);
+                    String v = line.substring(b + 4);
+                    if (v.endsWith("]")) v = v.substring(0, v.length() - 1);
+                    JSONObject o = new JSONObject();
+                    o.put("k", k);
+                    o.put("v", v);
+                    out.put(o);
+                }
+                r.close();
+                return out.toString();
+            } catch (Throwable t) {
+                Log.e(TAG, "props failed", t);
+                return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public String config() {
+            String r = request("getconf", 8000);
+            if (r != null && r.startsWith("超时")) {
+                try { Thread.sleep(800); } catch (InterruptedException ignored) { }
+                r = request("getconf", 8000);
+            }
+            return r;
+        }
+
+        @JavascriptInterface
+        public String save(String pkgsJson, String fieldsJson) {
+            try {
+                JSONArray pkgs = new JSONArray(pkgsJson);
+                JSONObject fields = new JSONObject(fieldsJson);
+                if (pkgs.length() == 0) return "！没有勾选任何应用";
+                if (fields.length() == 0) return "！没有修改任何字段";
+
+                StringBuilder sb = new StringBuilder();
+                sb.append("# generated by GaijiCtrl\n");
+                for (String c : CTXS) sb.append("ctx=").append(c).append('\n');
+                // 保留扫描配置（pid/range 由 root 侧生成，App 不覆盖）
+                String cur = request("getconf");
+                if (cur != null) {
+                    for (String line : cur.split("\n")) {
+                        String t = line.trim();
+                        if (t.startsWith("pid=") || t.startsWith("range=")) sb.append(t).append('\n');
+                    }
+                }
+                for (int i = 0; i < pkgs.length(); i++) {
+                    sb.append("package=").append(pkgs.getString(i)).append('\n');
+                }
+                Iterator<String> it = fields.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    String v = fields.optString(k, "");
+                    if (k.trim().isEmpty() || v.isEmpty()) continue;
+                    sb.append(k).append('=').append(v).append('\n');
+                }
+
+                File f = new File(getCacheDir(), "prop_area.conf");
+                if (f.exists() && !f.delete()) Log.w(TAG, "old conf delete failed");
+                FileOutputStream fos = new FileOutputStream(f);
+                fos.write(sb.toString().getBytes("UTF-8"));
+                fos.close();
+                Log.d(TAG, "conf written " + sb.length() + " bytes");
+                return request("reload");
+            } catch (Throwable t) {
+                Log.e(TAG, "save failed", t);
+                return "保存失败: " + t;
+            }
+        }
+
+        @JavascriptInterface
+        public String reload() {
+            return request("reload");
+        }
+
+        @JavascriptInterface
+        public String load() {
+            try {
+                File f = new File(getCacheDir(), "prop_area.kpm");
+                if (!f.exists() || f.length() < 1024) {
+                    InputStream is = getAssets().open("prop_area.kpm");
+                    FileOutputStream fos = new FileOutputStream(f);
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                    fos.close();
+                    is.close();
+                }
+                return request("load");
+            } catch (Throwable t) {
+                return "加载失败: " + t;
+            }
+        }
+
+        @JavascriptInterface
+        public String unload() {
+            return request("unload");
+        }
+
+        @JavascriptInterface
+        public String status() {
+            return request("status", 8000);
+        }
+
+        @JavascriptInterface
+        public String restart(String pkgsCsv) {
+            if (pkgsCsv == null || pkgsCsv.isEmpty()) return "无目标";
+            String first = pkgsCsv.split(",")[0];
+            return request("restart:" + first);
+        }
+
+        @JavascriptInterface
+        public void log(String msg) {
+            if (msg == null) return;
+            logBuf.append(msg).append('\n');
+            if (logBuf.length() > 16000) logBuf.delete(0, logBuf.length() - 16000);
+            Log.d(TAG, "app: " + msg);
+        }
+
+        /**
+         * 异步命令：name=config/status/save/load/unload/reload/restart，完成后回调 window.__cb(cbId, result)。
+         * 避免同步阻塞 JS 线程导致界面卡死（助手超时要 30s）。
+         */
+        @JavascriptInterface
+        public void cmd(final String name, final String arg, final String cbId) {
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    String r;
+                    try {
+                        if ("config".equals(name)) {
+                            r = config();
+                        } else if ("status".equals(name)) {
+                            r = status();
+                        } else if ("save".equals(name)) {
+                            JSONObject o = new JSONObject(arg == null ? "{}" : arg);
+                            r = save(o.optJSONArray("pkgs") == null ? "[]" : o.optJSONArray("pkgs").toString(),
+                                    o.optJSONObject("fields") == null ? "{}" : o.optJSONObject("fields").toString());
+                        } else if ("load".equals(name)) {
+                            r = load();
+                        } else if ("unload".equals(name)) {
+                            r = unload();
+                        } else if ("reload".equals(name)) {
+                            r = reload();
+                        } else if ("restart".equals(name)) {
+                            r = restart(arg);
+                        } else {
+                            r = "unknown cmd: " + name;
+                        }
+                    } catch (Throwable t) {
+                        r = "ERR: " + t;
+                    }
+                    final String out = r == null ? "" : r;
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                web.evaluateJavascript(
+                                        "window.__cb&&window.__cb(" + JSONObject.quote(cbId) + ","
+                                                + JSONObject.quote(out) + ")", null);
+                            } catch (Throwable ignored) { }
+                        }
+                    });
+                }
+            }, "gaiji-cmd").start();
+        }
+    }
+
+    // ------------------------------------------------------------------ util
+
+    private String icon(ApplicationInfo ai) {
+        String cached = iconCache.get(ai.packageName);
+        if (cached != null) return cached;
+        String b64 = "";
+        try {
+            Drawable d = getPackageManager().getApplicationIcon(ai);
+            Bitmap bm;
+            if (d instanceof BitmapDrawable) {
+                bm = ((BitmapDrawable) d).getBitmap();
+            } else {
+                bm = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+                Canvas c = new Canvas(bm);
+                d.setBounds(0, 0, 96, 96);
+                d.draw(c);
+            }
+            if (bm.getWidth() > 96 || bm.getHeight() > 96) {
+                bm = Bitmap.createScaledBitmap(bm, 96, 96, true);
+            }
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            bm.compress(Bitmap.CompressFormat.PNG, 100, bos);
+            b64 = Base64.encodeToString(bos.toByteArray(), Base64.NO_WRAP);
+        } catch (Throwable t) {
+            Log.w(TAG, "icon failed " + ai.packageName);
+        }
+        iconCache.put(ai.packageName, b64);
+        return b64;
+    }
+
+    private synchronized String request(String cmd) { return request(cmd, 45000); }
+
+    private synchronized String request(String cmd, long timeoutMs) {
+        File cache = getCacheDir();
+        File req = new File(cache, "req");
+        File resp = new File(cache, "resp");
+        if (resp.exists()) resp.delete();
+        try {
+            FileOutputStream fos = new FileOutputStream(req);
+            fos.write(cmd.getBytes("UTF-8"));
+            fos.close();
+        } catch (Exception e) {
+            return "写请求失败: " + e;
+        }
+        long end = System.currentTimeMillis() + timeoutMs;
+        while (System.currentTimeMillis() < end) {
+            if (resp.exists()) {
+                String s = readAll(resp);
+                resp.delete();
+                return s;
+            }
+            try { Thread.sleep(120); } catch (InterruptedException ignored) { }
+        }
+        req.delete();
+        return "超时：root 助手未响应（检查 /data/adb/service.d/gaiji_ctrld.sh）";
+    }
+
+    private String readAll(File f) {
+        StringBuilder sb = new StringBuilder();
+        try {
+            BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f)));
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line).append('\n');
+            r.close();
+        } catch (Exception e) {
+            sb.append("读失败: ").append(e);
+        }
+        return sb.toString();
+    }
+}

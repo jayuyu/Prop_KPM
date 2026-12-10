@@ -1,0 +1,27 @@
+# 构建产物
+build/
+app-ctrl/.gradle/
+app-ctrl/app/build/
+app-ctrl/local.properties
+*.apk
+*.iml
+.idea/
+
+# 设计稿与测试截图（仓库只保留 README 用图）
+docs/ui/
+
+# 调研笔记与历史实验目录（不随仓库发布）
+采集分析_归类版.md
+抖音风控检测面归类.*
+_reorg.py
+proptest.c
+_seccomp_probe/
+dump/
+profiles/
+tools/
+module/
+
+# 系统/编辑器
+.DS_Store
+Thumbs.db
+*.log

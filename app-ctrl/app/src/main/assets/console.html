@@ -1,0 +1,556 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>改机控制台</title>
+<style>
+  :root{
+    --bg:#fbfaf9; --card:#ffffff; --card2:#f1efec; --line:#e9e6e2; --line2:#f1efec;
+    --text:#1c1b1a; --text2:#5c5a57; --muted:#96928d; --accent:#2563eb; --on-accent:#ffffff;
+    --r:9px; --r-card:12px; --pad:12px;
+    --c1:#2563eb; --c1b:#e9f0fe; --c3:#b7791f; --c3b:#fdf3e2;
+    --ok:#1a9e63; --okb:#e8f7ef; --sw:#2563eb;
+  }
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  html,body{height:100%}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,"PingFang SC","Noto Sans SC",system-ui,sans-serif;
+    display:flex;flex-direction:column;overflow:hidden}
+  .statusbar{height:34px;flex:0 0 34px;display:flex;align-items:center;justify-content:space-between;
+    padding:0 18px;font-size:11.5px;color:var(--text2);font-weight:600;opacity:.85}
+  .appbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:2px 16px 8px}
+  .appbar h1{margin:0;font-size:17px;font-weight:700}
+  .appbar .sub{margin:1px 0 0;font-size:10.5px;color:var(--muted);font-family:ui-monospace,Menlo,monospace}
+  .appbar .right{display:flex;align-items:center;gap:7px}
+  .pill{display:inline-flex;align-items:center;gap:5px;height:24px;padding:0 9px;border-radius:99px;
+    font-size:10.5px;font-weight:700;color:var(--ok);background:var(--okb)}
+  .pill i{width:5px;height:5px;border-radius:50%;background:currentColor;display:block}
+  .pill.off{color:var(--muted);background:var(--card2)}
+  .icon-btn{width:30px;height:30px;border-radius:99px;border:1px solid var(--line);background:var(--card);
+    color:var(--text2);font-size:14px}
+
+  .screen{flex:1;overflow:auto;padding:0 14px 120px;-webkit-overflow-scrolling:touch}
+  .screen.hidden{display:none}
+
+  .section{display:flex;align-items:center;gap:8px;margin:16px 2px 8px}
+  .section .tile{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;flex:0 0 22px}
+  .section .tile svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+  .section b{font-size:12px;font-weight:700}
+  .section a{margin-left:auto;font-size:11px;color:var(--muted);text-decoration:none}
+
+  .target{display:flex;align-items:center;gap:11px;padding:var(--pad);border:1px solid var(--line);
+    border-radius:var(--r-card);background:var(--card)}
+  .target .m{flex:1;min-width:0}
+  .target .m b{display:block;font-size:14px;font-weight:700}
+  .target .m span{display:block;font-size:10.5px;color:var(--muted);margin-top:1px}
+  .appchips{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+  .appchip{display:inline-flex;align-items:center;gap:6px;padding:4px 9px 4px 4px;border-radius:99px;
+    background:var(--card2);border:1px solid var(--line2);font-size:11px;color:var(--text2);max-width:46%}
+  .appchip img,.appchip b{width:18px;height:18px;border-radius:6px;display:grid;place-items:center;
+    font-size:9px;font-weight:700;color:#fff;object-fit:cover;flex:0 0 18px}
+  .appchip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+
+  .stats{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:10px}
+  .stat{padding:10px;border-radius:var(--r-card);background:var(--card);border:1px solid var(--line2)}
+  .stat small{display:block;font-size:10px;color:var(--muted)}
+  .stat b{display:block;margin-top:3px;font-size:16px;font-weight:700}
+  .stat b em{font-style:normal;font-size:10.5px;color:var(--muted);font-weight:600;margin-left:2px}
+
+  /* 字段 */
+  .search{position:relative;margin-bottom:8px}
+  .search input{width:100%;height:36px;border-radius:var(--r-card);border:1px solid var(--line);
+    background:var(--card);color:var(--text);font-size:12px;padding:0 12px 0 32px;outline:none}
+  .search svg{position:absolute;left:11px;top:11px;width:14px;height:14px;stroke:var(--muted);fill:none;stroke-width:2}
+  .fchips{display:flex;gap:6px;overflow:auto;padding:2px 0 8px;scrollbar-width:none}
+  .fchips::-webkit-scrollbar{display:none}
+  .fchips button{flex:0 0 auto;height:26px;padding:0 10px;border-radius:99px;border:1px solid var(--line);
+    background:var(--card);color:var(--muted);font-size:11px;font-weight:600}
+  .fchips button.on{background:var(--accent);color:var(--on-accent);border-color:transparent}
+  .pcount{font-size:10.5px;color:var(--muted);margin:0 2px 8px}
+
+  .prow{padding:9px 12px;border:1px solid var(--line2);border-radius:var(--r);background:var(--card);margin-bottom:6px}
+  .prow.mod{border-color:#bfd3f8}
+  .pk{display:flex;align-items:center;gap:8px}
+  .pk code{flex:1;min-width:0;font-family:ui-monospace,Menlo,monospace;font-size:11px;color:var(--text);
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pv{display:flex;align-items:center;gap:8px;margin-top:6px}
+  .pv .orig{flex:0 0 auto;max-width:46%;font-family:ui-monospace,Menlo,monospace;font-size:10.5px;
+    color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .pinput{flex:1;min-width:0;height:28px;border-radius:6px;border:1px solid var(--line);
+    background:var(--card2);color:var(--text);font-size:11.5px;font-family:ui-monospace,Menlo,monospace;
+    padding:0 8px;outline:none}
+  .pinput:focus{border-color:var(--accent)}
+
+  /* 应用 */
+  .appsum{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted);margin:2px 2px 8px}
+  .appsum b{color:var(--text)}
+  .appsum .ops{margin-left:auto;display:flex;gap:14px}
+  .appsum .ops a{color:var(--accent);text-decoration:none}
+  .applist{border:1px solid var(--line);border-radius:var(--r-card);overflow:hidden;background:var(--card)}
+  .approw{display:flex;align-items:center;gap:11px;padding:10px 12px;border-bottom:1px solid var(--line2)}
+  .approw:last-child{border-bottom:0}
+  .approw img,.approw .av{width:34px;height:34px;border-radius:10px;object-fit:cover;flex:0 0 34px}
+  .approw .av{display:grid;place-items:center;font-size:14px;font-weight:700;color:#fff;background:var(--accent)}
+  .approw .m{flex:1;min-width:0}
+  .approw .m b{display:block;font-size:12.5px;font-weight:600}
+  .approw .m span{display:block;font-size:10.5px;color:var(--muted);font-family:ui-monospace,Menlo,monospace;margin-top:1px;
+    overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .check{width:20px;height:20px;border-radius:50%;border:1.5px solid var(--line);flex:0 0 20px;display:grid;place-items:center}
+  .check svg{width:11px;height:11px;stroke:transparent;fill:none;stroke-width:2.6;stroke-linecap:round;stroke-linejoin:round}
+  .approw.on .check{background:var(--accent);border-color:transparent}
+  .approw.on .check svg{stroke:#fff}
+
+  /* 日志 */
+  .log{display:flex;gap:9px;padding:9px 11px;border-radius:var(--r);background:var(--card);
+    border:1px solid var(--line2);font-family:ui-monospace,Menlo,monospace;font-size:10.5px;
+    color:var(--text2);margin-bottom:6px;line-height:1.45;white-space:pre-wrap;word-break:break-all}
+  .log.ok{color:var(--ok)}
+
+  /* 设置 */
+  .kvgroup{border:1px solid var(--line);border-radius:var(--r-card);overflow:hidden;margin-bottom:8px;background:var(--card)}
+  .kvrow{display:flex;justify-content:space-between;gap:10px;padding:11px 12px;font-size:12px;border-bottom:1px solid var(--line2)}
+  .kvrow:last-child{border-bottom:0}
+  .kvrow span{color:var(--muted)}
+  .kvrow b{font-weight:600;font-family:ui-monospace,Menlo,monospace;word-break:break-all;text-align:right}
+  .danger{width:100%;height:40px;border-radius:var(--r);border:1px solid rgba(214,69,69,.35);
+    background:rgba(214,69,69,.08);color:#d64545;font-size:12.5px;font-weight:700}
+
+  /* 开关 */
+  .sw{width:36px;height:21px;border-radius:99px;background:var(--card2);border:1px solid var(--line);
+    position:relative;flex:0 0 36px;transition:.16s}
+  .sw::after{content:"";position:absolute;top:2px;left:2px;width:15px;height:15px;border-radius:50%;
+    background:var(--muted);transition:.16s}
+  .sw.on{background:#c7dbff;border-color:#a9c6fb}
+  .sw.on::after{left:17px;background:var(--sw)}
+
+  /* 底栏 */
+  .actionbar{position:absolute;left:0;right:0;bottom:58px;padding:9px 14px 11px;display:flex;gap:8px;
+    background:linear-gradient(180deg,rgba(251,250,249,0),var(--bg) 42%)}
+  .btn{height:42px;border-radius:var(--r);border:1px solid var(--line);background:var(--card);
+    color:var(--text);font-size:12.5px;font-weight:600;padding:0 14px}
+  .btn.primary{flex:1;background:var(--accent);color:var(--on-accent);border-color:transparent;font-weight:700;
+    box-shadow:0 6px 16px rgba(37,99,235,.18)}
+  .nav{position:absolute;left:0;right:0;bottom:0;height:58px;display:flex;gap:2px;padding:6px 8px;
+    background:var(--bg);border-top:1px solid var(--line)}
+  .nav button{flex:1;border:0;background:transparent;color:var(--muted);font-size:9.5px;font-weight:700;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;border-radius:11px}
+  .nav button svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  .nav button.on{color:var(--accent);background:#e9f0fe}
+
+  .empty{padding:30px 10px;text-align:center;color:var(--muted);font-size:12px}
+</style>
+</head>
+<body>
+  <div class="appbar">
+    <div><h1>改机控制台</h1><p class="sub">KernelPatch · prop_area</p></div>
+    <div class="right">
+      <span class="pill" id="statusPill"><i></i>运行中</span>
+      <button class="icon-btn" id="btnReload">⟳</button>
+    </div>
+  </div>
+
+  <!-- 概览 -->
+  <div class="screen" id="scr-overview">
+    <div class="target">
+      <div class="m"><b id="ovTitle">已选 0 个应用</b><span>修改只对勾选的应用生效</span></div>
+      <span class="pill" id="ovPill"><i></i>生效中</span>
+    </div>
+    <div class="appchips" id="ovChips"></div>
+    <div class="stats">
+      <div class="stat"><small>已改字段</small><b id="ovFields">0<em>个</em></b></div>
+      <div class="stat"><small>目标应用</small><b id="ovApps">0<em>个</em></b></div>
+      <div class="stat"><small>模块</small><b id="ovModule" style="font-size:13px;color:var(--muted)">读取中</b></div>
+    </div>
+    <div class="section">
+      <span class="tile" style="color:var(--c1);background:var(--c1b)"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h10M4 17h7"/></svg></span>
+      <b>已修改字段</b><a href="#" data-goto="fields">全部</a>
+    </div>
+    <div id="ovFieldsList"></div>
+  </div>
+
+  <!-- 应用 -->
+  <div class="screen hidden" id="scr-apps">
+    <div class="search">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16 16l4 4"/></svg>
+      <input id="appSearch" placeholder="搜索应用名或包名" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="appsum">已选 <b id="selCount">0</b> 个
+      <span class="ops"><a id="selAll">全选</a><a id="selNone">清空</a></span>
+    </div>
+    <div class="applist" id="appList"></div>
+  </div>
+
+  <!-- 字段 -->
+  <div class="screen hidden" id="scr-fields">
+    <div class="search">
+      <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16 16l4 4"/></svg>
+      <input id="propSearch" placeholder="搜索 key 或原值" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+    </div>
+    <div class="fchips" id="propFilters">
+      <button class="on" data-f="all">全部 <i id="cAll"></i></button>
+      <button data-f="mod">已修改 <i id="cMod">0</i></button>
+      <button data-f="ro">ro.*</button>
+      <button data-f="persist">persist.*</button>
+      <button data-f="other">其他</button>
+    </div>
+    <div class="pcount" id="propCount"></div>
+    <div id="propList"></div>
+  </div>
+
+  <!-- 日志 -->
+  <div class="screen hidden" id="scr-logs">
+    <div class="section">
+      <span class="tile" style="color:var(--c3);background:var(--c3b)"><svg viewBox="0 0 24 24"><path d="M6 4h9l4 4v12H6z"/><path d="M9 12h6M9 16h4"/></svg></span>
+      <b>运行日志</b><a href="#" id="clearLog">清空</a>
+    </div>
+    <div id="logList"></div>
+  </div>
+
+  <!-- 设置 -->
+  <div class="screen hidden" id="scr-settings">
+    <div class="section">
+      <span class="tile" style="color:var(--c1);background:var(--c1b)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg></span>
+      <b>模块</b>
+    </div>
+    <div class="kvgroup">
+      <div class="kvrow"><span>模块名</span><b>kpm-proparea</b></div>
+      <div class="kvrow"><span>版本</span><b>sync / 2.1</b></div>
+      <div class="kvrow"><span>属性上下文</span><b>3 个</b></div>
+      <div class="kvrow"><span>目标应用</span><b id="setApps">0 个</b></div>
+      <div class="kvrow"><span>已改字段</span><b id="setFields">0 个</b></div>
+    </div>
+    <div class="section">
+      <span class="tile" style="color:var(--c3);background:var(--c3b)"><svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="M4 10h16"/></svg></span>
+      <b>维护</b>
+    </div>
+    <div class="kvgroup">
+      <div class="kvrow"><span>加载模块</span><button class="btn" style="height:28px;font-size:11px" id="btnLoad">加载</button></div>
+      <div class="kvrow"><span>刷新状态</span><button class="btn" style="height:28px;font-size:11px" id="btnStatus">刷新</button></div>
+    </div>
+    <button class="danger" id="btnUnload">停用模块（立即恢复真实属性）</button>
+    <div style="height:10px"></div>
+    <div class="kvgroup">
+      <div class="kvrow"><span>root 助手</span><b>/data/adb/service.d/gaiji_ctrld.sh</b></div>
+      <div class="kvrow"><span>配置文件</span><b>/data/adb/kp-next/prop_area.conf</b></div>
+    </div>
+  </div>
+
+  <div class="actionbar">
+    <button class="btn primary" id="btnSave">保存并重载</button>
+    <button class="btn" id="btnRefresh">刷新</button>
+  </div>
+
+  <nav class="nav">
+    <button class="on" data-tab="overview"><svg viewBox="0 0 24 24"><path d="M4 11 12 4l8 7"/><path d="M6 10.5V20h12v-9.5"/></svg>概览</button>
+    <button data-tab="apps"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg>应用</button>
+    <button data-tab="fields"><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M8 9h8M8 13h5"/></svg>字段</button>
+    <button data-tab="logs"><svg viewBox="0 0 24 24"><path d="M6 4h9l4 4v12H6z"/><path d="M9 12h6M9 16h4"/></svg>日志</button>
+    <button data-tab="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>设置</button>
+  </nav>
+
+<script>
+(function () {
+  var N = window.Native || null;
+  var S = { apps: [], selected: {}, props: [], edits: {}, status: '', logs: [], filter: 'all', query: '', appQuery: '' };
+
+  function $(id) { return document.getElementById(id); }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]; }); }
+  function call(name, args) {
+    if (!N) return null;
+    try { return N[name].apply(N, args || []); } catch (e) { return 'ERR: ' + e; }
+  }
+  function jparse(s, dflt) { try { var v = JSON.parse(s); return v == null ? dflt : v; } catch (e) { return dflt; } }
+
+  function addLog(msg) {
+    S.logs.push((new Date()).toTimeString().slice(0, 8) + '  ' + msg);
+    if (S.logs.length > 300) S.logs.shift();
+    renderLogs();
+  }
+
+  // 精简 root 助手的原始输出：去掉命令头，dmesg 只留 proparea 行
+  function cleanResp(s) {
+    var lines = String(s == null ? '' : s).split('\n');
+    var out = [], inDmesg = false;
+    lines.forEach(function (l) {
+      if (/^===\s/.test(l)) return;
+      if (l.trim() === '--- dmesg ---') { inDmesg = true; return; }
+      if (!inDmesg) {
+        if (l.trim()) out.push(l.trim());
+      } else if (/proparea/.test(l)) {
+        out.push(l.trim().replace(/^\[\s*[\d.]+\]\s*/, ''));
+      }
+    });
+    return out.join('\n') || '(完成)';
+  }
+
+  // ---------- 异步桥（避免阻塞 JS 线程） ----------
+  var seq = 0, pending = {};
+  function native(name, arg) {
+    return new Promise(function (resolve) {
+      if (!N) { resolve(''); return; }
+      var id = 'c' + (++seq);
+      pending[id] = resolve;
+      try { N.cmd(name, arg || '', id); } catch (e) { delete pending[id]; resolve('ERR: ' + e); }
+    });
+  }
+  window.__cb = function (id, out) { var f = pending[id]; if (f) { delete pending[id]; f(out || ''); } };
+
+  // ---------- 数据 ----------
+  function parseConf(conf) {
+    S.selected = {};
+    var inDmesg = false;
+    (conf || '').split('\n').forEach(function (line) {
+      line = line.trim();
+      if (line === '--- dmesg ---') { inDmesg = true; return; }
+      if (inDmesg || !line || line.charAt(0) === '#') return;
+      var i = line.indexOf('=');
+      if (i <= 0) return;
+      var k = line.slice(0, i), v = line.slice(i + 1);
+      if (!/^[A-Za-z0-9_.]+$/.test(k)) return;   // 过滤 daemon 头部、dmesg 等噪声
+      if (k === 'package') { S.selected[v] = true; return; }
+      if (k === 'ctx' || k === 'uid' || k === 'pid' || k === 'range') return;
+      S.edits[k] = v;
+    });
+    // 配置里存在但 getprop 没有的键（例如 build.MODEL）也要能编辑
+    var have = {};
+    S.props.forEach(function (p) { have[p.k] = true; });
+    Object.keys(S.edits).forEach(function (k) { if (!have[k]) S.props.push({ k: k, v: "" }); });
+  }
+
+  function applyStatus(st) {
+    S.status = st || '';
+    var disabled = /ready=0/.test(S.status);
+    var loaded = /kpm-proparea/.test(S.status);
+    var ok = loaded && !disabled;
+    var label = ok ? '运行中' : (disabled ? '已停用' : '未加载');
+    $('statusPill').className = 'pill' + (ok ? '' : ' off');
+    $('statusPill').innerHTML = '<i></i>' + label;
+    $('ovModule').textContent = label;
+    $('ovModule').style.color = ok ? 'var(--ok)' : 'var(--muted)';
+    var ovp = $('ovPill');
+    if (ovp) {
+      ovp.className = 'pill' + (ok ? '' : ' off');
+      ovp.innerHTML = '<i></i>' + (ok ? '生效中' : '未生效');
+    }
+    $('btnStatus').textContent = '刷新';
+  }
+
+  function refreshStatus() { native('status').then(applyStatus); }
+
+  function loadAll() {
+    S.apps = jparse(call('apps'), []);
+    S.props = jparse(call('props'), []);
+    renderAll();
+    $('statusPill').className = 'pill off';
+    $('statusPill').innerHTML = '<i></i>读取中';
+    native('config').then(function (conf) { parseConf(conf); renderAll(); });
+    refreshStatus();
+  }
+
+  // ---------- 渲染 ----------
+  function renderAll() { renderOverview(); renderApps(); renderProps(); renderLogs(); renderSettings(); }
+
+  function iconOf(app) {
+    if (app.icon) return '<img src="data:image/png;base64,' + app.icon + '" alt="">';
+    return '<b>' + esc((app.label || app.pkg || '?').slice(0, 1)) + '</b>';
+  }
+  function iconOfRow(app) {
+    if (app.icon) return '<img src="data:image/png;base64,' + app.icon + '" alt="">';
+    return '<span class="av">' + esc((app.label || app.pkg || '?').slice(0, 1)) + '</span>';
+  }
+
+  function selectedApps() {
+    return S.apps.filter(function (a) { return S.selected[a.pkg]; });
+  }
+
+  function renderOverview() {
+    var sel = selectedApps();
+    $('ovTitle').textContent = '已选 ' + sel.length + ' 个应用';
+    $('ovChips').innerHTML = sel.slice(0, 4).map(function (a) {
+      return '<span class="appchip">' + iconOf(a) + '<span>' + esc(a.label) + '</span></span>';
+    }).join('') + '<span class="appchip" data-goto="apps" style="color:var(--accent);border-style:dashed"><b style="background:transparent;color:var(--accent)">＋</b><span>添加</span></span>';
+
+    var modCount = Object.keys(S.edits).filter(function (k) { return S.edits[k]; }).length;
+    $('ovFields').innerHTML = modCount + '<em>个</em>';
+    $('ovApps').innerHTML = sel.length + '<em>个</em>';
+
+    var keys = Object.keys(S.edits).filter(function (k) { return S.edits[k]; }).slice(0, 6);
+    $('ovFieldsList').innerHTML = keys.length ? keys.map(function (k) {
+      return '<div class="prow mod"><div class="pk"><code>' + esc(k) + '</code><span class="sw on"></span></div>'
+        + '<div class="pv"><span class="orig">' + esc(origOf(k)) + '</span>'
+        + '<input class="pinput" data-k="' + esc(k) + '" value="' + esc(S.edits[k]) + '" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></div></div>';
+    }).join('') : '<div class="empty">还没有修改任何字段</div>';
+    bindProwInputs($('ovFieldsList'));
+
+    $('setApps').textContent = sel.length + ' 个';
+    $('setFields').textContent = modCount + ' 个';
+  }
+
+  function origOf(k) {
+    for (var i = 0; i < S.props.length; i++) if (S.props[i].k === k) return S.props[i].v;
+    return '—';
+  }
+
+  function renderApps() {
+    var q = S.appQuery.toLowerCase();
+    var list = S.apps.filter(function (a) {
+      return !q || (a.label || '').toLowerCase().indexOf(q) >= 0 || a.pkg.toLowerCase().indexOf(q) >= 0;
+    });
+    var html = list.map(function (a) {
+      return '<div class="approw' + (S.selected[a.pkg] ? ' on' : '') + '" data-pkg="' + esc(a.pkg) + '">'
+        + iconOfRow(a)
+        + '<div class="m"><b>' + esc(a.label) + '</b><span>' + esc(a.pkg) + '</span></div>'
+        + '<span class="check"><svg viewBox="0 0 24 24"><path d="M5 12l4 4 10-10"/></svg></span></div>';
+    }).join('');
+    $('appList').innerHTML = html || '<div class="empty">没有匹配的应用</div>';
+    $('selCount').textContent = selectedApps().length;
+    $('appList').querySelectorAll('.approw').forEach(function (r) {
+      r.onclick = function () {
+        var p = r.dataset.pkg;
+        if (S.selected[p]) delete S.selected[p]; else S.selected[p] = true;
+        r.classList.toggle('on');
+        $('selCount').textContent = selectedApps().length;
+        renderOverview();
+      };
+    });
+  }
+
+  function propMatch(p) {
+    var k = p.k, v = p.v;
+    if (S.filter === 'mod' && !(S.edits[k] && S.edits[k].length)) return false;
+    if (S.filter === 'ro' && k.indexOf('ro.') !== 0) return false;
+    if (S.filter === 'persist' && k.indexOf('persist.') !== 0) return false;
+    if (S.filter === 'other' && (k.indexOf('ro.') === 0 || k.indexOf('persist.') === 0)) return false;
+    if (S.query) {
+      var q = S.query.toLowerCase();
+      if (k.toLowerCase().indexOf(q) < 0 && String(v).toLowerCase().indexOf(q) < 0) return false;
+    }
+    return true;
+  }
+
+  function renderProps() {
+    var shown = 0;
+    var html = S.props.filter(function (p) { if (!propMatch(p)) return false; shown++; return true; }).map(function (p) {
+      var val = S.edits[p.k] || '';
+      return '<div class="prow' + (val ? ' mod' : '') + '" data-k="' + esc(p.k) + '">'
+        + '<div class="pk"><code>' + esc(p.k) + '</code><span class="sw' + (val ? ' on' : '') + '"></span></div>'
+        + '<div class="pv"><span class="orig">' + esc(p.v) + '</span>'
+        + '<input class="pinput" data-k="' + esc(p.k) + '" value="' + esc(val) + '" placeholder="输入新值" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></div></div>';
+    }).join('');
+    $('propList').innerHTML = html || '<div class="empty">没有匹配的字段</div>';
+    $('propCount').textContent = '共 ' + S.props.length + ' 项，当前显示 ' + shown + ' 项';
+    $('cAll').textContent = S.props.length;
+    $('cMod').textContent = Object.keys(S.edits).filter(function (k) { return S.edits[k]; }).length;
+    bindProwInputs($('propList'));
+  }
+
+  function bindProwInputs(root) {
+    root.querySelectorAll('.prow').forEach(function (row) {
+      var input = row.querySelector('.pinput');
+      var sw = row.querySelector('.sw');
+      if (!input) return;
+      input.addEventListener('input', function () {
+        var k = input.dataset.k;
+        if (input.value.length) { S.edits[k] = input.value; row.classList.add('mod'); if (sw) sw.classList.add('on'); }
+        else { delete S.edits[k]; row.classList.remove('mod'); if (sw) sw.classList.remove('on'); }
+        $('cMod').textContent = Object.keys(S.edits).filter(function (x) { return S.edits[x]; }).length;
+        $('ovFields').innerHTML = Object.keys(S.edits).filter(function (x) { return S.edits[x]; }).length + '<em>个</em>';
+        $('setFields').textContent = Object.keys(S.edits).filter(function (x) { return S.edits[x]; }).length + ' 个';
+      });
+      if (sw) sw.addEventListener('click', function () {
+        var k = input.dataset.k;
+        if (input.value.length) {
+          input.value = ''; delete S.edits[k];
+          input.dispatchEvent(new Event('input'));
+        } else {
+          input.focus();   // 打开开关 = 聚焦输入框，不伪造值
+        }
+      });
+    });
+  }
+
+  function renderLogs() {
+    $('logList').innerHTML = S.logs.slice().reverse().map(function (l) {
+      return '<div class="log">' + esc(l) + '</div>';
+    }).join('') || '<div class="empty">暂无日志</div>';
+  }
+
+  function renderSettings() {}
+
+  // ---------- 交互 ----------
+  var screens = { overview: 'scr-overview', apps: 'scr-apps', fields: 'scr-fields', logs: 'scr-logs', settings: 'scr-settings' };
+  function go(tab) {
+    Object.keys(screens).forEach(function (k) { $(screens[k]).classList.toggle('hidden', k !== tab); });
+    document.querySelectorAll('.nav button').forEach(function (b) { b.classList.toggle('on', b.dataset.tab === tab); });
+  }
+  document.querySelectorAll('.nav button').forEach(function (b) { b.onclick = function () { go(b.dataset.tab); }; });
+  document.addEventListener('click', function (e) {
+    var g = e.target.closest('[data-goto]');
+    if (g) { e.preventDefault(); go(g.dataset.goto); }
+  });
+
+  $('appSearch').addEventListener('input', function (e) { S.appQuery = e.target.value.trim(); renderApps(); });
+  $('propSearch').addEventListener('input', function (e) { S.query = e.target.value.trim(); renderProps(); });
+  $('propFilters').addEventListener('click', function (e) {
+    var b = e.target.closest('button'); if (!b) return;
+    S.filter = b.dataset.f;
+    document.querySelectorAll('#propFilters button').forEach(function (x) { x.classList.toggle('on', x === b); });
+    renderProps();
+  });
+  $('selAll').onclick = function () { S.apps.forEach(function (a) { S.selected[a.pkg] = true; }); renderApps(); renderOverview(); };
+  $('selNone').onclick = function () { S.selected = {}; renderApps(); renderOverview(); };
+  $('clearLog').onclick = function (e) { e.preventDefault(); S.logs = []; renderLogs(); };
+
+  $('btnSave').onclick = function () {
+    var pkgs = Object.keys(S.selected);
+    var fields = {};
+    Object.keys(S.edits).forEach(function (k) { if (S.edits[k]) fields[k] = S.edits[k]; });
+    if (!pkgs.length) { addLog('！没有勾选任何应用'); go('apps'); return; }
+    if (!Object.keys(fields).length) { addLog('！没有修改任何字段'); go('fields'); return; }
+    var btn = $('btnSave');
+    if (btn.disabled) return;
+    btn.disabled = true; btn.textContent = '保存中…';
+    native('save', JSON.stringify({ pkgs: pkgs, fields: fields })).then(function (r) {
+      btn.disabled = false; btn.textContent = '保存并重载';
+      addLog('保存 →\n' + cleanResp(r));
+      go('logs');
+      refreshStatus();
+      native('config').then(function (conf) { parseConf(conf); renderAll(); });
+    });
+  };
+
+  $('btnRefresh').onclick = function () { loadAll(); addLog('已刷新'); };
+  $('btnReload').onclick = function () { loadAll(); addLog('已刷新'); };
+  $('btnLoad').onclick = function () {
+    $('btnLoad').textContent = '加载中…';
+    native('load').then(function (r) {
+      addLog(cleanResp(r));
+      $('btnLoad').textContent = '加载';
+      refreshStatus();
+      native('config').then(function (conf) { parseConf(conf); renderAll(); });
+    });
+  };
+  $('btnStatus').onclick = function () { refreshStatus(); addLog('状态已刷新'); };
+  $('btnUnload').onclick = function () {
+    native('unload').then(function (r) { addLog(cleanResp(r)); refreshStatus(); });
+  };
+
+  // 时钟（无自定义状态栏时自动跳过）
+  function tick() {
+    var el = $('clock');
+    if (!el) return;
+    var d = new Date();
+    el.textContent = ('0' + d.getHours()).slice(-2) + ':' + ('0' + d.getMinutes()).slice(-2);
+  }
+  tick(); setInterval(tick, 30000);
+
+  // 启动
+  setTimeout(function () {
+    if (!N) { addLog('！Native 桥未注入'); return; }
+    loadAll();
+  }, 50);
+})();
+</script>
+</body>
+</html>
