@@ -2,7 +2,7 @@
 
 > 用 KernelPatch 模块（KPM）在内核层做「按进程」的 Android 属性伪装：只让配置过的 App 看到假属性，其他进程完全不受影响。
 
-![控制台](docs/images/console.png)
+![控制台](images/console.png)
 
 ## 它解决什么问题
 
@@ -30,7 +30,7 @@ App 读属性
 
 ## 整条链路
 
-![流程](docs/images/flow.png)
+![流程](images/flow.png)
 
 1. **控制台**：勾选 App、改字段，写成配置文件，留一个请求文件。
 2. **root 助手**：常驻脚本，把配置搬到系统目录、自动补上字段所在的属性区域，再 `kpatch kpm ctl0 … reload`。
@@ -64,8 +64,7 @@ app-ctrl/           控制台 App（Android）+ root 助手
   app/src/main/java/...              WebView + JS 桥
   daemon/gaiji_ctrld.sh              root 助手
 scripts/            构建与部署脚本
-docs/               设计文档、使用教程、踩坑记录
-docs/images/        README 用图
+images/             README 用图
 ```
 
 ## 构建
@@ -148,14 +147,6 @@ build.MODEL=SM-S918B             # build.* 会自动映射到对应属性键
 3. 改配置要重启目标 App（属性区一个进程只映射一次）；
 4. 假映射的 `dev` 与真文件不同（shmem vs tmpfs），细粒度检测可以比对；
 5. `build.prop` 文件是另一份数据源，不在本方案范围内。
-
-## 文档
-
-- [使用教程](docs/使用教程.md)
-- [项目说明](docs/项目说明.md)
-- [控制台 App 与 root 助手](docs/控制台App与root助手.md)
-- [KPM 上机安全手册](docs/KPM-上机安全手册.md)
-- [看雪检测项-内核可行性分析](docs/看雪检测项-内核可行性分析.md)
 
 ## 致谢
 
