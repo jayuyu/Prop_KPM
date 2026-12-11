@@ -6,7 +6,6 @@ CACHE=/data/data/com.gaiji.ctrl/cache
 KP=/data/local/tmp/kpatch
 CONF_DIR=/data/adb/kp-next
 CONF=$CONF_DIR/prop_area.conf
-PROFILE=/data/adb/modules/sysinfo_prof/profile.conf
 LOG=$CONF_DIR/ctrld.log
 CTRL_APP=com.gaiji.ctrl/.MainActivity
 
@@ -29,35 +28,6 @@ if ! conf_ok "$CONF"; then
         echo "$(date) conf was zeroed, restored from .bak" >> "$LOG"
     fi
 fi
-
-# 把 prop_area.conf 转成旧 Zygisk 模块的 profile.conf（该模块已停用则跳过）
-sync_zygisk_profile() {
-    src=$1
-    [ -f "$src" ] || return 0
-    [ -d /data/adb/modules/sysinfo_prof ] || return 0
-    # 模块已禁用时不要再写，避免"到底是谁在改 Build"混淆
-    [ -f /data/adb/modules/sysinfo_prof/disable ] && return 0
-
-    pkgs=$(grep '^package=' "$src" | sed 's/^package=//' | paste -sd, -)
-    {
-        echo "# generated from prop_area.conf by gaiji_ctrld"
-        echo "app.packages=$pkgs"
-        echo "app.close_after=1"
-        echo "app.shell_spoof=1"
-        echo "app.denylist_unmount=0"
-        echo "prop.remap_mode=anon"
-        grep -vE '^(#|ctx=|package=|uid=|pid=|range=)' "$src" | while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            key=${line%%=*}
-            case "$key" in
-                build.*|version.*|partition.*|java.*) echo "$line" ;;
-                *) echo "prop.$line" ;;
-            esac
-        done
-    } > "$PROFILE"
-    chmod 644 "$PROFILE"
-    echo "profile synced: $pkgs"
-}
 
 # 用目标进程的 maps 重建 pid/range（zygote 区间放最前）
 refresh_ranges() {
@@ -185,7 +155,6 @@ while true; do
                             cp "$CONF" "$CONF.bak" 2>/dev/null
                             chmod 644 "$CONF.bak" 2>/dev/null
                             "$KP" kpm ctl0 kpm-proparea reload
-                            sync_zygisk_profile "$CONF"
                             restart_and_sync
                         else
                             echo "no valid conf, abort"
