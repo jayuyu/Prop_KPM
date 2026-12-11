@@ -256,7 +256,7 @@ static long proparea_exit(void *reserved)
 }
 
 KPM_NAME("kpm-proparea");
-KPM_VERSION("0.5.0");
+KPM_VERSION("0.5.1");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("you");
 KPM_DESCRIPTION("per-package system property area virtualization");
