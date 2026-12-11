@@ -110,6 +110,7 @@ struct pimg {
     struct file *real;
     struct inode *real_ino;
     unsigned long size;
+    volatile int ready;     /* 1 = 字段已初始化完（release 发布，acquire 读取） */
 };
 extern struct pimg g_imgs[MAX_CTX];
 extern int g_nctx;

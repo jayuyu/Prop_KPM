@@ -43,8 +43,10 @@ int find_img(const char *ctx)
 {
     int i, n = g_nctx;
     if (n > MAX_CTX) n = MAX_CTX;
-    for (i = 0; i < n; i++)
+    for (i = 0; i < n; i++) {
+        if (!__atomic_load_n(&g_imgs[i].ready, __ATOMIC_ACQUIRE)) continue;
         if (g_imgs[i].ctx[0] && !strcmp(g_imgs[i].ctx, ctx)) return i;
+    }
     return -1;
 }
 
@@ -145,6 +147,7 @@ int build_image(const char *ctx)
     if (!img) {
         pr_err("proparea: build %s failed\n", ctx);
         g_imgs[idx].ctx[0] = 0;      /* 留空坑，find_img 会跳过 */
+        __atomic_store_n(&g_imgs[idx].ready, 0, __ATOMIC_RELEASE);
         return -1;
     }
 
@@ -154,6 +157,8 @@ int build_image(const char *ctx)
     g_imgs[idx].size = sz;
     memset(g_imgs[idx].ctx, 0, CTX_LEN);
     strncat(g_imgs[idx].ctx, ctx, CTX_LEN - 1);
+    /* 所有字段写完再发布：否则别的线程可能看到 size 而 img 还是空 */
+    __atomic_store_n(&g_imgs[idx].ready, 1, __ATOMIC_RELEASE);
     pr_info("proparea: prewarm[%d] ctx=%s size=%lu\n", idx, g_imgs[idx].ctx, sz);
     return 0;
 }
@@ -180,6 +185,7 @@ int read_key_real(const char *key, char *out, int outlen)
         void *buf;
         unsigned long off;
         long long pos = 0;
+        if (!__atomic_load_n(&im->ready, __ATOMIC_ACQUIRE)) continue;
         if (!im->real || im->size < 4096) continue;
         buf = p_vmalloc(im->size);
         if (!buf) continue;

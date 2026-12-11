@@ -99,7 +99,7 @@ static struct file *clone_image(int idx)
     long long rpos = 0, wpos = 0;
     unsigned long sz = im->size;
 
-    if (!sz) return 0;
+    if (!sz || !im->img) return 0;   /* img 为空说明这一格还在初始化/已释放 */
     nf = p_shmem_file_setup(im->ctx, (long long)sz, 0);
     if (!nf || (unsigned long)nf >= (unsigned long)-4095) return 0;
     buf = p_vmalloc(sz);

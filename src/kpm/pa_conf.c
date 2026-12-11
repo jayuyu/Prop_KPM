@@ -92,17 +92,36 @@ void resolve_packages(void)
     p_vfree(buf);
 }
 
+/* 延迟一代释放：reload 时把当前镜像挪到 retired，下次 reload 再真正关掉。
+ * 这样"正在用旧镜像的线程"不会踩到已释放的 struct file（UAF → kernel_read 空指针）。 */
+static struct pimg g_retired[MAX_CTX];
+static int g_nretired;
+
 void free_images(void)
 {
     int i, n = g_nctx;
     if (n > MAX_CTX) n = MAX_CTX;
+
+    /* 1) 真正释放上一次 retired 里的文件 */
+    for (i = 0; i < g_nretired; i++) {
+        if (g_retired[i].img) p_fput(g_retired[i].img);
+        if (g_retired[i].real) p_filp_close(g_retired[i].real, 0);
+        g_retired[i].img = 0;
+        g_retired[i].real = 0;
+    }
+    g_nretired = 0;
+
+    /* 2) 当前这一代下线，挪进 retired（先 ready=0，新来的 hook 不会再命中） */
     for (i = 0; i < n; i++) {
-        if (g_imgs[i].img) p_fput(g_imgs[i].img);
-        if (g_imgs[i].real) p_filp_close(g_imgs[i].real, 0);
+        __atomic_store_n(&g_imgs[i].ready, 0, __ATOMIC_RELEASE);
+        g_retired[i] = g_imgs[i];
         g_imgs[i].img = 0;
         g_imgs[i].real = 0;
         g_imgs[i].real_ino = 0;
+        g_imgs[i].ctx[0] = 0;
+        g_imgs[i].size = 0;
     }
+    g_nretired = n;
     g_nctx = 0;
 }
 
