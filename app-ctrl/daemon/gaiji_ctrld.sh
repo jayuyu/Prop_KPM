@@ -116,6 +116,9 @@ restart_and_sync() {
     first=$(grep -m1 '^package=' "$CONF" 2>/dev/null | sed 's/^package=//')
     [ -z "$first" ] && return 0
     am force-stop "$first" 2>/dev/null
+    # 关键：先 reload 把镜像建好，再启动 App。
+    # 属性区一个进程只映射一次；如果先启动再 reload，App 已经映射了真文件，后面怎么改都没用。
+    "$KP" kpm ctl0 kpm-proparea reload >/dev/null 2>&1
     monkey -p "$first" 1 >/dev/null 2>&1
     echo "restarted: $first"
     sleep 4
@@ -129,10 +132,32 @@ restart_and_sync() {
         echo "target not running after restart"
     fi
     # 把控制台拉回前台，避免用户被切走
-    am start -n "$CTRL_APP" >/dev/null 2>&1
+
 }
 
 # 开机自加载 KPM（如果之前通过 App 加载过）
+# 目标进程一旦变化（App 被杀/重启），Build 会回到真值 → 自动重新同步
+watch_targets() {
+    [ -f "$CONF" ] || return 0
+    for p in $(grep '^package=' "$CONF" 2>/dev/null | sed 's/^package=//'); do
+        pid=$(pidof "$p" 2>/dev/null | awk '{print $1}')
+        [ -z "$pid" ] && continue
+        last=$(cat "$CONF_DIR/$p.pid" 2>/dev/null)
+        [ "$pid" = "$last" ] && continue
+        echo "$pid" > "$CONF_DIR/$p.pid"
+        now=$(date +%s); last=$(cat "$CONF_DIR/.last_restart" 2>/dev/null || echo 0)
+        if [ $((now - last)) -gt 25 ]; then
+            echo $now > "$CONF_DIR/.last_restart"
+            restart_and_sync
+            return 0
+        fi
+        refresh_ranges "$pid"
+        "$KP" kpm ctl0 kpm-proparea reload >/dev/null 2>&1
+        "$KP" kpm ctl0 kpm-proparea sync >/dev/null 2>&1
+        echo "$(date) auto-sync $p pid=$pid" >> "$LOG"
+    done
+}
+
 if [ -f "$CONF_DIR/prop_area.kpm" ]; then
     if ! "$KP" kpm list 2>/dev/null | grep -q kpm-proparea; then
         "$KP" kpm load "$CONF_DIR/prop_area.kpm" >/dev/null 2>&1
@@ -234,5 +259,6 @@ while true; do
         rm -f "$CACHE/req.busy"
         echo "$(date) handled [$cmd]" >> "$LOG"
     fi
+    watch_targets
     sleep 1
 done
