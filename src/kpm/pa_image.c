@@ -41,9 +41,10 @@ int patch_key(void *area, unsigned long sz, const char *key, const char *val)
 
 int find_img(const char *ctx)
 {
-    int i;
-    for (i = 0; i < g_nctx; i++)
-        if (!strcmp(g_imgs[i].ctx, ctx)) return i;
+    int i, n = g_nctx;
+    if (n > MAX_CTX) n = MAX_CTX;
+    for (i = 0; i < n; i++)
+        if (g_imgs[i].ctx[0] && !strcmp(g_imgs[i].ctx, ctx)) return i;
     return -1;
 }
 
@@ -126,24 +127,34 @@ int build_image(const char *ctx)
     struct file *real = 0;
     unsigned long sz = 0;
     struct file *img;
+    int idx;
 
-    if (g_nctx >= MAX_CTX) {
+    if (find_img(ctx) >= 0) return 0;
+
+    /* 先原子占坑，再写 g_imgs[idx]：
+     * 旧写法是"检查 g_nctx < MAX_CTX，然后写 g_imgs[g_nctx]"，
+     * 两个线程同时走到这里时都会通过检查，后写的那个会写到 g_imgs[MAX_CTX] 越界，
+     * 把紧跟在后面的全局变量（比如 orig_d_path 这个函数指针）覆盖成路径字符串。 */
+    idx = __atomic_fetch_add(&g_nctx, 1, __ATOMIC_SEQ_CST);
+    if (idx >= MAX_CTX) {
         pr_info("proparea: prewarm full, %s will build on demand\n", ctx);
         return -1;
     }
-    if (find_img(ctx) >= 0) return 0;
 
     img = make_image(ctx, 0, &sz, &real);
-    if (!img) { pr_err("proparea: build %s failed\n", ctx); return -1; }
+    if (!img) {
+        pr_err("proparea: build %s failed\n", ctx);
+        g_imgs[idx].ctx[0] = 0;      /* 留空坑，find_img 会跳过 */
+        return -1;
+    }
 
-    g_imgs[g_nctx].img = img;
-    g_imgs[g_nctx].real = real;
-    g_imgs[g_nctx].real_ino = real ? file_inode_(real) : 0;
-    g_imgs[g_nctx].size = sz;
-    memset(g_imgs[g_nctx].ctx, 0, CTX_LEN);
-    strncat(g_imgs[g_nctx].ctx, ctx, CTX_LEN - 1);
-    pr_info("proparea: prewarm[%d] ctx=%s size=%lu\n", g_nctx, g_imgs[g_nctx].ctx, sz);
-    g_nctx++;
+    g_imgs[idx].img = img;
+    g_imgs[idx].real = real;
+    g_imgs[idx].real_ino = real ? file_inode_(real) : 0;
+    g_imgs[idx].size = sz;
+    memset(g_imgs[idx].ctx, 0, CTX_LEN);
+    strncat(g_imgs[idx].ctx, ctx, CTX_LEN - 1);
+    pr_info("proparea: prewarm[%d] ctx=%s size=%lu\n", idx, g_imgs[idx].ctx, sz);
     return 0;
 }
 

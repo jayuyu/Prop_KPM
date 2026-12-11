@@ -13,7 +13,7 @@ static int match_inode(struct inode *ino)
 {
     int i;
     if (!ino) return -1;
-    for (i = 0; i < g_nctx; i++)
+    for (i = 0; i < g_nctx && i < MAX_CTX; i++)
         if (g_imgs[i].real_ino == ino) return i;
     return -1;
 }
@@ -219,7 +219,7 @@ void before_readlinkat(hook_fargs4_t *args, void *udata)
     f = p_fget((unsigned int)fdv);
     if (!f) return;
 
-    for (i = 0; i < g_nctx; i++) {
+    for (i = 0; i < g_nctx && i < MAX_CTX; i++) {
         if (f != g_imgs[i].img) continue;
         ubuf = (char __user *)syscall_argn(args, 2);
         bufsiz = (int)syscall_argn(args, 3);
@@ -254,7 +254,7 @@ char *my_d_path(const void *path, char *buf, int buflen)
     if (!ret || (unsigned long)ret >= (unsigned long)-4095) return ret;
     if (!buf || buflen <= 0 || g_nctx <= 0) return ret;
     plen = (int)strlen(PROP_DIR);
-    for (i = 0; i < g_nctx; i++) {
+    for (i = 0; i < g_nctx && i < MAX_CTX; i++) {
         int cl = (int)strlen(g_imgs[i].ctx);
         int len = plen + cl;
         char *dst;

@@ -94,8 +94,9 @@ void resolve_packages(void)
 
 void free_images(void)
 {
-    int i;
-    for (i = 0; i < g_nctx; i++) {
+    int i, n = g_nctx;
+    if (n > MAX_CTX) n = MAX_CTX;
+    for (i = 0; i < n; i++) {
         if (g_imgs[i].img) p_fput(g_imgs[i].img);
         if (g_imgs[i].real) p_filp_close(g_imgs[i].real, 0);
         g_imgs[i].img = 0;
