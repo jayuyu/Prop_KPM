@@ -54,6 +54,12 @@ const char *prop_to_field(const char *p)
     return 0;
 }
 
+/* 跳过 dalvik region space：那里放的是运行期新建的 String（App 自己读属性后拷的副本），
+ * Build 的静态字符串在 boot/app image 区，先命中 region space 会找错槽。 */
+static int range_skip(unsigned long s, unsigned long e)
+{
+    return (s == 0x12c00000UL && e == 0x32c00000UL);
+}
 // 找到某个属性的真值对应的 String 对象，再找"指向它的字段槽"
 // 用途：给 Build / Build.VERSION 两个类的静态区各定一个锚点，
 //       后面所有短值（"13" / "REL" / "Google"）只在锚点附近找槽，
@@ -68,12 +74,15 @@ static unsigned long anchor_for(struct task_struct *t, const char *prop)
     len = (int)strlen(real);
     if (len < 4) return 0;
 
-    for (i = 0; i < g_nranges && !found; i++)
+    for (i = 0; i < g_nranges && !found; i++) {
+        if (range_skip(g_ranges[i][0], g_ranges[i][1])) continue;
         hit = find_string_in(t, g_ranges[i][0], g_ranges[i][1], real, len, &found);
+    }
     if (!found) return 0;
     block = hit - 16;
 
     for (i = 0; i < g_nranges && !found; i++) {
+        if (range_skip(g_ranges[i][0], g_ranges[i][1])) continue;
         slot = find_ptr_in(t, g_ranges[i][0], g_ranges[i][1],
                            (unsigned int)block, g_ranges[i][1], &found);
     }
@@ -115,8 +124,10 @@ int build_apply(struct task_struct *t, struct build_ent *be)
     int found = 0, i;
 
     if (fl < 2 || tl < 1) return 0;
-    for (i = 0; i < g_nranges && !found; i++)
+    for (i = 0; i < g_nranges && !found; i++) {
+        if (range_skip(g_ranges[i][0], g_ranges[i][1])) continue;
         hit = find_string_in(t, g_ranges[i][0], g_ranges[i][1], be->from, fl, &found);
+    }
     if (!found) return 0;
     block = hit - 16;
     klass = rd32(t, block);
@@ -133,6 +144,7 @@ int build_apply(struct task_struct *t, struct build_ent *be)
         } else if (fl >= 6) {
             slot = find_ptr_in(t, 0x6f000000UL, 0x71200000UL, (unsigned int)block, 0x71200000UL, &found);
             for (i = 0; i < g_nranges && !found; i++) {
+                if (range_skip(g_ranges[i][0], g_ranges[i][1])) continue;
                 slot = find_ptr_in(t, g_ranges[i][0], g_ranges[i][1], (unsigned int)block, g_ranges[i][1], &found);
             }
         }

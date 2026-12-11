@@ -157,10 +157,10 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String config() {
-            String r = request("getconf", 8000);
+            String r = request("getconf", 30000);
             if (r != null && r.startsWith("超时")) {
                 try { Thread.sleep(800); } catch (InterruptedException ignored) { }
-                r = request("getconf", 8000);
+                r = request("getconf", 30000);
             }
             return r;
         }
@@ -239,7 +239,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String status() {
-            return request("status", 8000);
+            return request("status", 15000);
         }
 
         @JavascriptInterface

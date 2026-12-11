@@ -247,6 +247,28 @@ void load_conf(void)
         if (pk) add_key(pk, g_build[i].to);
     }
 
+    /* 反向：用户只改了 ro.product.* 这类属性时，自动补一条 build.X，
+     * 否则属性是假的、而 DTR 读到的 Build.MODEL 还是真值（"打开还是老样子"）。 */
+    {
+        int nk = g_nkeys;
+        for (i = 0; i < nk; i++) {
+            const char *f = prop_to_field(g_keys[i]);
+            int j, have = 0;
+            if (!f || !g_vals[i][0]) continue;
+            for (j = 0; j < g_nbuild; j++)
+                if (!strcmp(g_build[j].name, f)) { have = 1; break; }
+            if (have) continue;
+            if (g_nbuild >= MAX_BUILD) {
+                pr_err("proparea: build table full, skip auto %s\n", f);
+                break;
+            }
+            memset(&g_build[g_nbuild], 0, sizeof(g_build[0]));
+            strncat(g_build[g_nbuild].name, f, sizeof(g_build[0].name) - 1);
+            strncat(g_build[g_nbuild].to, g_vals[i], sizeof(g_build[0].to) - 1);
+            g_nbuild++;
+        }
+    }
+
     for (i = 0; i < g_nctxnames; i++) build_image(g_ctxs[i]);
     resolve_packages();
     pr_info("proparea: cfg pkgs=%d uids=%d keys=%d ctx=%d\n",

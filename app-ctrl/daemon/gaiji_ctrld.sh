@@ -35,7 +35,8 @@ refresh_ranges() {
     [ -z "$pid" ] && return 0
     awk '!/^(pid|range)=/' "$CONF" > "$CONF.tmp"
     echo "pid=$pid" >> "$CONF.tmp"
-    grep -E "dalvik-zygote space" /proc/$pid/maps 2>/dev/null | awk '{print "range="$1}' >> "$CONF.tmp"
+    # 所有 dalvik 映射都算：boot.art（Build 类的静态区就在这）+ main space + 各 app image
+    grep -E "dalvik" /proc/$pid/maps 2>/dev/null | awk '{print "range="$1}' | head -20 >> "$CONF.tmp"
     echo "range=12c00000-32c00000" >> "$CONF.tmp"
     mv "$CONF.tmp" "$CONF"
     chmod 644 "$CONF"
