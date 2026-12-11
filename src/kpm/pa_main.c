@@ -120,6 +120,12 @@ static long ctl0(const char *args, char *__user out_msg, int outlen)
         if (!pidp) return -1;
         t = p_get_pid_task(pidp, 0);
         if (!t) return -1;
+        build_anchor(t);           /* 先给 Build / Build.VERSION 定静态区锚点 */
+        /* 两遍：第一遍顺便把长值的槽学成锚点，第二遍短值（"13"/"REL"）才定得准 */
+        for (i = 0; i < g_nbuild; i++) {
+            if (!g_build[i].name[0] || !g_build[i].to[0]) continue;
+            sync_one(t, &g_build[i]);
+        }
         for (i = 0; i < g_nbuild; i++) {
             if (!g_build[i].name[0] || !g_build[i].to[0]) continue;
             ok += sync_one(t, &g_build[i]);

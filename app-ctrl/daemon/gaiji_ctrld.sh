@@ -59,6 +59,14 @@ prop_of_field() {
         TYPE)         echo ro.build.type ;;
         HOST)         echo ro.build.host ;;
         USER)         echo ro.build.user ;;
+        BOOTLOADER)   echo ro.bootloader ;;
+        RADIO)        echo gsm.version.baseband ;;
+        SOC_MODEL)    echo ro.soc.model ;;
+        SOC_MANUFACTURER) echo ro.soc.manufacturer ;;
+        VERSION.RELEASE)        echo ro.build.version.release ;;
+        VERSION.INCREMENTAL)    echo ro.build.version.incremental ;;
+        VERSION.CODENAME)       echo ro.build.version.codename ;;
+        VERSION.SECURITY_PATCH) echo ro.build.version.security_patch ;;
     esac
 }
 

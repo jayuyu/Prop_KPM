@@ -133,6 +133,8 @@ extern int g_nctxnames;
 struct build_ent { char name[24]; char from[96]; char to[96]; };
 extern struct build_ent g_build[MAX_BUILD];
 extern int g_nbuild;
+extern unsigned long g_slot_base;   /* Build 类静态区锚点（MODEL 槽） */
+extern unsigned long g_slot_ver;    /* Build.VERSION 类静态区锚点（SECURITY_PATCH 槽） */
 
 // ---- pa_scan.c：调试扫描 ----
 extern int g_scan_pid;
@@ -211,6 +213,7 @@ char *my_d_path(const void *path, char *buf, int buflen);
 // ---- pa_build.c ----
 const char *field_to_prop(const char *f);
 const char *prop_to_field(const char *p);
+int build_anchor(struct task_struct *t);
 int build_apply(struct task_struct *t, struct build_ent *be);
 int sync_one(struct task_struct *t, struct build_ent *be);
 int scan_patch_range(struct task_struct *t, unsigned long s, unsigned long e,

@@ -191,6 +191,14 @@ void load_conf(void)
                     if (idx >= 0) {
                         if (dot) strncat(g_build[idx].from, eq + 1, sizeof(g_build[idx].from) - 1);
                         else strncat(g_build[idx].to, eq + 1, sizeof(g_build[idx].to) - 1);
+                        /* int / 数组 / 与常量共享的字段：内存里不是普通 String，改不了 */
+                        if (!strcmp(g_build[idx].name, "SERIAL") ||
+                            !strcmp(g_build[idx].name, "SUPPORTED_ABIS") ||
+                            !strcmp(g_build[idx].name, "VERSION.SDK_INT") ||
+                            !strcmp(g_build[idx].name, "VERSION.PREVIEW_SDK_INT") ||
+                            !strcmp(g_build[idx].name, "TIME"))
+                            pr_err("proparea: build.%s not patchable (int/array/shared const), "
+                                   "property-only\n", g_build[idx].name);
                     }
                 } else if (g_nkeys < MAX_KEYS && strlen(line) < KEY_LEN &&
                            strlen(eq + 1) < VAL_LEN) {

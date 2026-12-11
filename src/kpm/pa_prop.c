@@ -210,7 +210,7 @@ void before_readlinkat(hook_fargs4_t *args, void *udata)
     fn = (const char __user *)syscall_argn(args, 1);
     if (compat_strncpy_from_user(path, fn, sizeof(path)) <= 0) return;
     path[sizeof(path) - 1] = 0;
-    if (strstr(path, "/fd/")) pr_info("proparea: rl-any uid=%u %s\n", current_uid(), path);
+    if (strstr(path, "/fd/")) { /* 调试用：命中读链接的 fd；默认静默，避免刷 dmesg */ }
 
     p = strstr(path, "/fd/");
     if (!p) return;
@@ -269,7 +269,6 @@ char *my_d_path(const void *path, char *buf, int buflen)
         dst = buf + buflen - len - 1;
         if (dst < buf) return ret;
         memcpy(dst, tmp, len + 1);
-        pr_info("proparea: d_path -> %s\n", dst);
         return dst;
     }
     return ret;
