@@ -224,15 +224,14 @@ public class MainActivity extends Activity {
         public String load() {
             try {
                 File f = new File(getCacheDir(), "prop_area.kpm");
-                if (!f.exists() || f.length() < 1024) {
-                    InputStream is = getAssets().open("prop_area.kpm");
-                    FileOutputStream fos = new FileOutputStream(f);
-                    byte[] buf = new byte[8192];
-                    int n;
-                    while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
-                    fos.close();
-                    is.close();
-                }
+                // 每次都从 assets 覆盖：否则升级 APK 后点“加载”仍会装到缓存里的旧模块
+                InputStream is = getAssets().open("prop_area.kpm");
+                FileOutputStream fos = new FileOutputStream(f);
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+                fos.close();
+                is.close();
                 return request("load");
             } catch (Throwable t) {
                 return "加载失败: " + t;

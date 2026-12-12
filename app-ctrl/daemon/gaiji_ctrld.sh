@@ -195,6 +195,10 @@ while true; do
                             expand_ctx "$CONF"
                             cp "$CONF" "$CONF.bak" 2>/dev/null
                             chmod 644 "$CONF.bak" 2>/dev/null
+                            # 模块没加载就顺手加载，避免"点了保存却什么都没发生"
+                            if ! "$KP" kpm list 2>/dev/null | grep -q kpm-proparea; then
+                                [ -f "$CONF_DIR/prop_area.kpm" ] && "$KP" kpm load "$CONF_DIR/prop_area.kpm" >>"$LOG" 2>&1
+                            fi
                             "$KP" kpm ctl0 kpm-proparea reload
                             restart_and_sync
                         else
