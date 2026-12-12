@@ -221,12 +221,30 @@
       <div class="kvrow"><span>已改字段</span><b id="setFields">0 个</b></div>
     </div>
     <div class="section">
+      <span class="tile" style="color:var(--c2);background:var(--c2b)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18"/></svg></span>
+      <b>作用域</b>
+    </div>
+    <div class="kvgroup">
+      <div class="kvrow"><span>生效范围</span>
+        <span style="display:flex;gap:6px">
+          <button class="btn" style="height:28px;font-size:11px" id="scopeApp">仅选中 App</button>
+          <button class="btn" style="height:28px;font-size:11px" id="scopeAll">整机</button>
+        </span>
+      </div>
+      <div class="kvrow"><span>当前</span><b id="setScope">仅选中 App</b></div>
+    </div>
+    <div style="font-size:11px;color:var(--muted);line-height:1.7;padding:0 4px 10px">
+      整机模式对所有进程生效（init 除外），需要重启后由白名单外进程重新映射；<br>
+      重启前只影响新启动的进程。配置写错可能开不了机，建议先用「仅选中 App」验证。
+    </div>
+    <div class="section">
       <span class="tile" style="color:var(--c3);background:var(--c3b)"><svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="M4 10h16"/></svg></span>
       <b>维护</b>
     </div>
     <div class="kvgroup">
       <div class="kvrow"><span>加载模块</span><button class="btn" style="height:28px;font-size:11px" id="btnLoad">加载</button></div>
       <div class="kvrow"><span>刷新状态</span><button class="btn" style="height:28px;font-size:11px" id="btnStatus">刷新</button></div>
+      <div class="kvrow"><span>重启设备</span><button class="btn" style="height:28px;font-size:11px" id="btnReboot">重启</button></div>
     </div>
     <button class="danger" id="btnUnload">停用模块（立即恢复真实属性）</button>
     <div style="height:10px"></div>
@@ -252,7 +270,7 @@
 <script>
 (function () {
   var N = window.Native || null;
-  var S = { apps: [], selected: {}, props: [], edits: {}, status: '', logs: [], filter: 'all', query: '', appQuery: '' };
+  var S = { apps: [], selected: {}, props: [], edits: {}, status: '', logs: [], filter: 'all', query: '', appQuery: '', scope: 'app' };
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]; }); }
@@ -309,6 +327,7 @@
       var k = line.slice(0, i), v = line.slice(i + 1);
       if (!/^[A-Za-z0-9_.]+$/.test(k)) return;   // 过滤 daemon 头部、dmesg 等噪声
       if (k === 'package') { S.selected[v] = true; return; }
+      if (k === 'scope') { S.scope = (v === 'all') ? 'all' : 'app'; return; }
       if (k === 'ctx' || k === 'uid' || k === 'pid' || k === 'range') return;
       S.edits[k] = v;
     });
@@ -476,7 +495,12 @@
     }).join('') || '<div class="empty">暂无日志</div>';
   }
 
-  function renderSettings() {}
+  function renderSettings() {
+    var all = S.scope === 'all';
+    $('setScope').textContent = all ? '整机（init 除外）' : '仅选中 App';
+    $('scopeApp').className = 'btn' + (all ? '' : ' primary');
+    $('scopeAll').className = 'btn' + (all ? ' primary' : '');
+  }
 
   // ---------- 交互 ----------
   var screens = { overview: 'scr-overview', apps: 'scr-apps', fields: 'scr-fields', logs: 'scr-logs', settings: 'scr-settings' };
@@ -506,18 +530,27 @@
     var pkgs = Object.keys(S.selected);
     var fields = {};
     Object.keys(S.edits).forEach(function (k) { if (S.edits[k]) fields[k] = S.edits[k]; });
-    if (!pkgs.length) { addLog('！没有勾选任何应用'); go('apps'); return; }
+    if (S.scope !== 'all' && !pkgs.length) { addLog('！没有勾选任何应用'); go('apps'); return; }
     if (!Object.keys(fields).length) { addLog('！没有修改任何字段'); go('fields'); return; }
+    if (S.scope === 'all') addLog('！整机模式：保存后所有进程都会看到假属性，建议立即重启验证');
     var btn = $('btnSave');
     if (btn.disabled) return;
     btn.disabled = true; btn.textContent = '保存中…';
-    native('save', JSON.stringify({ pkgs: pkgs, fields: fields })).then(function (r) {
+    native('save', JSON.stringify({ pkgs: pkgs, fields: fields, scope: S.scope })).then(function (r) {
       btn.disabled = false; btn.textContent = '保存并重载';
       addLog('保存 →\n' + cleanResp(r));
       go('logs');
       refreshStatus();
       native('config').then(function (conf) { parseConf(conf); renderAll(); });
     });
+  };
+
+  $('scopeApp').onclick = function () { S.scope = 'app'; renderSettings(); addLog('作用域 → 仅选中 App'); };
+  $('scopeAll').onclick = function () { S.scope = 'all'; renderSettings(); addLog('作用域 → 整机（需要重启才完全生效）'); };
+  $('btnReboot').onclick = function () {
+    if (!confirm('确定重启设备？整机模式重启后生效。')) return;
+    addLog('正在重启…');
+    native('reboot').then(function (r) { addLog(cleanResp(r)); });
   };
 
   $('btnRefresh').onclick = function () { loadAll(); addLog('已刷新'); };

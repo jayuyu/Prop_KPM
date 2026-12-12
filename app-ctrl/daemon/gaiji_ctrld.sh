@@ -159,12 +159,17 @@ watch_targets() {
 }
 
 if [ -f "$CONF_DIR/prop_area.kpm" ]; then
-    if ! "$KP" kpm list 2>/dev/null | grep -q kpm-proparea; then
-        "$KP" kpm load "$CONF_DIR/prop_area.kpm" >/dev/null 2>&1
-        [ -f "$CONF" ] && expand_ctx "$CONF"
-        "$KP" kpm ctl0 kpm-proparea reload >/dev/null 2>&1
+    if [ ! -f "$CONF_DIR/disable" ]; then
+        if ! "$KP" kpm list 2>/dev/null | grep -q kpm-proparea; then
+            "$KP" kpm load "$CONF_DIR/prop_area.kpm" >/dev/null 2>&1
+            [ -f "$CONF" ] && expand_ctx "$CONF"
+            "$KP" kpm ctl0 kpm-proparea reload >/dev/null 2>&1
+        fi
     fi
 fi
+
+# 能执行到这里说明系统已经起来，清零启动计数（配合 post-fs-data 的 bootloop 保护）
+echo 0 > "$CONF_DIR/boot_cnt" 2>/dev/null
 
 while true; do
     if [ -f "$CACHE/req" ]; then
@@ -177,7 +182,9 @@ while true; do
             echo "=== $(date) cmd=[$cmd] ==="
             case "$cmd" in
                 reload)
-                    if [ -f "$CACHE/prop_area.conf" ]; then
+                    if [ -f "$CONF_DIR/disable" ]; then
+                        echo "disabled by flag: $CONF_DIR/disable"
+                    elif [ -f "$CACHE/prop_area.conf" ]; then
                         if conf_ok "$CACHE/prop_area.conf"; then
                             cp "$CACHE/prop_area.conf" "$CONF"
                             chmod 644 "$CONF"
@@ -246,6 +253,10 @@ while true; do
                     am force-stop "$pkg"
                     monkey -p "$pkg" 1 >/dev/null 2>&1
                     echo "restarted $pkg"
+                    ;;
+                reboot)
+                    echo "rebooting in 1s..."
+                    ( sleep 1; reboot ) >/dev/null 2>&1 &
                     ;;
                 *)
                     echo "unknown cmd: $cmd"

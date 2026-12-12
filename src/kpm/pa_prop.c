@@ -25,6 +25,19 @@ static bool is_zygote_child(void)
     return !strncmp(task_comm(p), "zygote", 6);
 }
 
+/* 作用域判定：整机模式放行所有进程，但 init 永远排除——
+ * init 是属性区的写者，换了它的映射，setprop 就写进我们的匿名文件，
+ * 真属性区不更新，persist.* 和系统服务都会出问题。
+ * 用 init_task 指针比较（pid 1 对应的 task_struct 地址），避免依赖 pid 字段偏移。 */
+static void *g_init_task;
+static bool scope_match(void)
+{
+    if (!g_init_task) g_init_task = (void *)kallsyms_lookup_name("init_task");
+    if (g_init_task && (void *)current == g_init_task) return false;
+    if (g_scope_all) return true;
+    return uid_target(current_uid());
+}
+
 // 已 mmap 过的进程换掉 VMA（备用路径，当前未启用）
 static void swap_vmas(void)
 {
@@ -129,13 +142,22 @@ void after_openat(hook_fargs4_t *args, void *udata)
 
     fd = (long)args->ret;
     if (fd < 0) return;
-    if (!uid_target(current_uid())) return;
+    if (!scope_match()) return;
 
     fn = (const char __user *)syscall_argn(args, 1);
     if (compat_strncpy_from_user(path, fn, sizeof(path)) <= 0) return;
     path[sizeof(path) - 1] = 0;
     idx = match_ctx(path);
-    if (idx >= 0) {
+    if (g_scope_all) {
+        /* 整机模式：每次都现读现改一份（不进缓存）。
+         * 缓存模板是"加载那一刻"的快照，动态属性（sys.boot_completed、init.svc.*）
+         * 会一直停在旧值；现读现改能保证新进程看到的是当前值。 */
+        const char *base = path + sizeof(PROP_DIR) - 1;
+        nf = 0;
+        if (!strncmp(path, PROP_DIR, sizeof(PROP_DIR) - 1) &&
+            strcmp(base, "properties_serial") && strcmp(base, "property_info"))
+            nf = build_fresh(base);
+    } else if (idx >= 0) {
         nf = clone_image(idx);                 /* 命预构建/已缓存模板 */
     } else {
         const char *base = path + sizeof(PROP_DIR) - 1;
@@ -155,7 +177,8 @@ void after_openat(hook_fargs4_t *args, void *udata)
         p_fput(nf);
         return;
     }
-    pr_info("proparea: replaced fd %ld %s uid=%u\n", fd, path, current_uid());
+    if (!g_scope_all)   /* 整机模式下每个进程都会换，日志会刷屏 */
+        pr_info("proparea: replaced fd %ld %s uid=%u\n", fd, path, current_uid());
 }
 
 // openat 之前：直接塞一个 fd 并跳过原调用（ENABLE_FD_INJECT 路径）
@@ -172,7 +195,7 @@ void before_openat(hook_fargs4_t *args, void *udata)
     fn = (const char __user *)syscall_argn(args, 1);
     if (compat_strncpy_from_user(path, fn, sizeof(path)) <= 0) return;
     path[sizeof(path) - 1] = 0;
-    if (!uid_target(current_uid())) return;
+    if (!scope_match()) return;
     pr_info("proparea: target uid=%u %s\n", current_uid(), path);
     idx = match_ctx(path);
     if (idx < 0) return;
@@ -205,7 +228,7 @@ void before_readlinkat(hook_fargs4_t *args, void *udata)
 
     (void)udata;
     if (!g_ready || !p_fget) return;
-    if (!uid_target(current_uid())) return;
+    if (!scope_match()) return;
 
     fn = (const char __user *)syscall_argn(args, 1);
     if (compat_strncpy_from_user(path, fn, sizeof(path)) <= 0) return;
@@ -247,7 +270,7 @@ char *my_d_path(const void *path, char *buf, int buflen)
     int i, plen;
 
     if (!g_ready) return orig_d_path(path, buf, buflen);   // 已停用：直接放行
-    if (!uid_target(current_uid())) return orig_d_path(path, buf, buflen);
+    if (!scope_match()) return orig_d_path(path, buf, buflen);
     ret = orig_d_path(path, buf, buflen);
     /* d_path 失败时返回 ERR_PTR（例如 -ENAMETOOLONG = 0xffffffffffffffdc），
      * 直接解引用 ret[0] 会触发内核 panic，必须先拦掉。 */

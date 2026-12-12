@@ -115,6 +115,9 @@ struct pimg {
 extern struct pimg g_imgs[MAX_CTX];
 extern int g_nctx;
 extern bool g_ready;
+/* 作用域：0=只对配置的 uid 生效（默认），1=整机生效（仍排除 init） */
+extern int g_scope_all;
+int key_forbidden(const char *k);
 int find_img(const char *ctx);
 /* 按需造一份镜像（不缓存），调用方负责 fput；失败返回 0 */
 struct file *build_fresh(const char *ctx);

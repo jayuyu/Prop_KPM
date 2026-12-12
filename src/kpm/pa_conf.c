@@ -11,6 +11,23 @@ int g_nuids;
 char g_ctxs[MAX_CTX][CTX_LEN];
 int g_nctxnames;
 
+/* 整机模式：所有进程（除 init）都拿假镜像 */
+int g_scope_all;
+
+/* 会改坏系统的键：整机模式下尤其危险，直接拒绝 */
+int key_forbidden(const char *k)
+{
+    static const char *bad[] = {
+        "ro.boot.", "ro.secure", "ro.debuggable", "ro.build.type",
+        "init.svc.", "persist.", "ro.crypto.", "sys.", "ro.adb.", "ro.kernel.",
+        "ro.zygote", "ro.dalvik."
+    };
+    int i;
+    for (i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++)
+        if (!strncmp(k, bad[i], strlen(bad[i]))) return 1;
+    return 0;
+}
+
 void trim(char *s)
 {
     char *p = s;
@@ -220,6 +237,11 @@ void load_conf(void)
                             pr_err("proparea: build.%s not patchable (int/array/shared const), "
                                    "property-only\n", g_build[idx].name);
                     }
+                } else if (strcmp(line, "scope") == 0) {
+                    g_scope_all = (strcmp(eq + 1, "all") == 0);
+                    pr_info("proparea: scope=%s\n", g_scope_all ? "all" : "app");
+                } else if (key_forbidden(line)) {
+                    pr_err("proparea: refuse %s (protected key)\n", line);
                 } else if (g_nkeys < MAX_KEYS && strlen(line) < KEY_LEN &&
                            strlen(eq + 1) < VAL_LEN) {
                     memset(g_keys[g_nkeys], 0, KEY_LEN);
