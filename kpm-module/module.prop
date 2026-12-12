@@ -1,0 +1,6 @@
+id=prop_kpm
+name=Prop KPM
+version=v0.5.1
+versionCode=501
+author=jayuyu
+description=内核级按进程设备属性伪装（KPM）。开机由本模块调用 kpatch 加载 prop_area.kpm，控制台 App 用法不变；支持 scope=app|all。
