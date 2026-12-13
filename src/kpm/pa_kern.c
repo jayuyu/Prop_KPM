@@ -23,6 +23,8 @@ void (*p_put_task_struct)(struct task_struct *);
 unsigned long (*p_vm_mmap)(struct file *, unsigned long, unsigned long, unsigned long,
                            unsigned long, unsigned long);
 struct vm_area_struct *(*p_find_vma)(struct mm_struct *, unsigned long);
+unsigned long long (*p_ktime_get_ns)(void);
+unsigned long *p_jiffies;
 
 int parse_uint(const char *s, unsigned long *out)
 {
@@ -101,7 +103,7 @@ unsigned long find_string_in(struct task_struct *t, unsigned long s, unsigned lo
             klass = rd32(t, a - 16);
             if (klass < 0x6f000000 || klass > 0x71200000) continue;  // 不是 String
             glen = rd32(t, a - 8);
-            if (glen != (unsigned int)(len * 2)) continue;           // 长度不符（utf16 计数）
+            if (glen != (unsigned int)(len * 2)) continue;           // 长度按字节计
             if (rd8(t, a + (unsigned long)len) != 0) continue;       // 后面还有字符
             *found = 1;
             p_vfree(buf);

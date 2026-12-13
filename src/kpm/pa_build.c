@@ -96,6 +96,13 @@ static unsigned long anchor_for(struct task_struct *t, const char *prop)
 
 static int g_anchor_pid;   /* 锚点属于哪个 pid，换进程就重算 */
 
+void build_reset(void)
+{
+    g_slot_base = 0;
+    g_slot_ver = 0;
+    g_anchor_pid = 0;
+}
+
 int build_anchor(struct task_struct *t)
 {
     /* 同一个进程内锚点不会变：已经算过就直接复用。

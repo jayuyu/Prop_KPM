@@ -59,7 +59,7 @@ foreach ($s in $sources) {
     $o = Join-Path $obj ($s -replace '\.c$', '.o')
     & $clang --target=aarch64-none-elf -nostdinc -fno-pic -fno-PIC -fno-pie `
         -fno-stack-protector -fno-asynchronous-unwind-tables -fno-unwind-tables `
-        -fno-exceptions @incs -O2 -c -o $o (Join-Path $SrcDir $s)
+        -fno-exceptions -fno-builtin @incs -O2 -c -o $o (Join-Path $SrcDir $s)
     if ($LASTEXITCODE -ne 0) { throw ('compile failed: ' + $s) }
     $objs += $o
 }

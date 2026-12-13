@@ -28,10 +28,10 @@
 #define PROP_DIR   "/dev/__properties__/"
 #define SCAN_CONF  "/data/adb/kp-next/scan.conf"
 
-#define MAX_CTX    16      /* 预构建模板数（配置里的 ctx）；其它区域按需现造，不受此限 */
+#define MAX_CTX    32      /* 属性区镜像缓存槽（配置 ctx + 运行时按需，统一缓存共享） */
 #define MAX_KEYS   512
-#define MAX_UIDS   16
-#define MAX_PKGS   16
+#define MAX_UIDS   128     /* 每个 package 一个 uid；之前 16 会静默丢掉第 17 个之后的 App */
+#define MAX_PKGS   128
 #define MAX_HITS   8
 #define MAX_RANGES 64
 #define MAX_BUILD  32
@@ -102,6 +102,9 @@ extern void (*p_put_task_struct)(struct task_struct *);
 extern unsigned long (*p_vm_mmap)(struct file *, unsigned long, unsigned long, unsigned long,
                                  unsigned long, unsigned long);
 extern struct vm_area_struct *(*p_find_vma)(struct mm_struct *, unsigned long);
+/* 时间戳（动态属性 TTL 刷新用）；解析失败时为 0 */
+extern unsigned long long (*p_ktime_get_ns)(void);
+extern unsigned long *p_jiffies;
 
 // ---- pa_image.c：每个 ctx 一份假属性区 ----
 struct pimg {
@@ -110,17 +113,33 @@ struct pimg {
     struct file *real;
     struct inode *real_ino;
     unsigned long size;
-    volatile int ready;     /* 1 = 字段已初始化完（release 发布，acquire 读取） */
+    unsigned int snap_used;   /* 真实区 header: bytes_used（用于判断镜像是否过期） */
+    unsigned int snap_serial; /* 真实区 header: serial */
+    unsigned long long stamp; /* 构建时刻（ns）；TTL 到了就重建，保证动态属性新鲜 */
+    volatile int ready;       /* 1 = 字段已初始化完（release 发布，acquire 读取） */
 };
 extern struct pimg g_imgs[MAX_CTX];
 extern int g_nctx;
 extern bool g_ready;
-/* 作用域：0=只对配置的 uid 生效（默认），1=整机生效（仍排除 init） */
+/* 作用域：0=只对配置的 uid 生效（默认），1=所有普通 App（uid>=10000）生效；
+ * init/系统/HAL/root/shell 始终保留真值 */
 extern int g_scope_all;
+/* Build.* 进程内存改写开关：ART 各版本 String 布局不一致，默认关闭，只有配置
+ * 里显式写 buildmem=1 才跑。属性层（ro.product.*）不依赖它。 */
+extern int g_buildmem;
 int key_forbidden(const char *k);
 int find_img(const char *ctx);
 /* 按需造一份镜像（不缓存），调用方负责 fput；失败返回 0 */
 struct file *build_fresh(const char *ctx);
+/* 整机模式：直接改写真实属性区文件（tmpfs 共享页），所有进程立刻可见 */
+int patch_real_areas(void);
+/* 还原 patch_real_areas 改过的区域（disable / 切回单 App / unload 时调用） */
+void restore_real_areas(void);
+/* 取一份带引用的镜像：命中缓存且真实区没变直接复用；变了就重建；没有就新建。
+ * 返回的 file 已 +1 引用，调用方用完 p_fput。失败返回 0。 */
+struct file *img_acquire(const char *ctx);
+/* 配置里的 key 建索引，patch 扫描时按首字节过滤（避免 512 key × 32K 位置全量 memcmp） */
+void keys_index_init(void);
 
 // ---- pa_conf.c：配置 ----
 extern char g_keys[MAX_KEYS][KEY_LEN];
@@ -139,6 +158,7 @@ extern struct build_ent g_build[MAX_BUILD];
 extern int g_nbuild;
 extern unsigned long g_slot_base;   /* Build 类静态区锚点（MODEL 槽） */
 extern unsigned long g_slot_ver;    /* Build.VERSION 类静态区锚点（SECURITY_PATCH 槽） */
+void build_reset(void);
 
 // ---- pa_scan.c：调试扫描 ----
 extern int g_scan_pid;

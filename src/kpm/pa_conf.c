@@ -13,6 +13,8 @@ int g_nctxnames;
 
 /* 整机模式：所有进程（除 init）都拿假镜像 */
 int g_scope_all;
+/* Build 内存改写（默认关） */
+int g_buildmem;
 
 /* 会改坏系统的键：整机模式下尤其危险，直接拒绝 */
 int key_forbidden(const char *k)
@@ -28,6 +30,23 @@ int key_forbidden(const char *k)
     return 0;
 }
 
+/* 不阻止、但明确告警的高风险键。
+ * 实测：整机模式把 ro.hardware 改成 qcom 后，Pixel 相机 HAL 每次启动都 abort
+ * （OrioleDeviceContext does not support current device qcom），系统被拖到卡死。 */
+/* 不阻止、但明确告警的高风险键。
+ * 实测：整机模式把 ro.hardware 改成 qcom 后，Pixel 相机 HAL 每次启动都 abort
+ * （OrioleDeviceContext does not support current device qcom），系统被拖到卡死。 */
+static const char *key_risk_hint(const char *k)
+{
+    if (!strncmp(k, "ro.hardware", 11))
+        return "硬件标识：厂商 HAL 会按它选实现，改动可能导致相机等 HAL 反复崩溃";
+    if (!strncmp(k, "ro.board.platform", 17))
+        return "硬件平台标识：部分厂商 HAL/服务依赖它，改动可能导致 HAL 初始化失败";
+    if (!strncmp(k, "ro.boot.hardware", 16))
+        return "boot 硬件标识：只读且被 init/HAL 使用，改动风险高";
+    return 0;
+}
+
 void trim(char *s)
 {
     char *p = s;
@@ -36,6 +55,14 @@ void trim(char *s)
     if (p != s) memmove(s, p, strlen(p) + 1);
     n = strlen(s);
     while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) s[--n] = 0;
+}
+
+static int find_key(const char *k)
+{
+    int i;
+    for (i = 0; i < g_nkeys; i++)
+        if (!strcmp(g_keys[i], k)) return i;
+    return -1;
 }
 
 int add_key(const char *k, const char *v)
@@ -109,40 +136,7 @@ void resolve_packages(void)
     p_vfree(buf);
 }
 
-/* 延迟一代释放：reload 时把当前镜像挪到 retired，下次 reload 再真正关掉。
- * 这样"正在用旧镜像的线程"不会踩到已释放的 struct file（UAF → kernel_read 空指针）。 */
-static struct pimg g_retired[MAX_CTX];
-static int g_nretired;
-
-void free_images(void)
-{
-    int i, n = g_nctx;
-    if (n > MAX_CTX) n = MAX_CTX;
-
-    /* 1) 真正释放上一次 retired 里的文件 */
-    for (i = 0; i < g_nretired; i++) {
-        if (g_retired[i].img) p_fput(g_retired[i].img);
-        if (g_retired[i].real) p_filp_close(g_retired[i].real, 0);
-        g_retired[i].img = 0;
-        g_retired[i].real = 0;
-    }
-    g_nretired = 0;
-
-    /* 2) 当前这一代下线，挪进 retired（先 ready=0，新来的 hook 不会再命中） */
-    for (i = 0; i < n; i++) {
-        __atomic_store_n(&g_imgs[i].ready, 0, __ATOMIC_RELEASE);
-        g_retired[i] = g_imgs[i];
-        g_imgs[i].img = 0;
-        g_imgs[i].real = 0;
-        g_imgs[i].real_ino = 0;
-        g_imgs[i].ctx[0] = 0;
-        g_imgs[i].size = 0;
-    }
-    g_nretired = n;
-    g_nctx = 0;
-}
-
-// 解析配置；每次 reload 前先 free_images()
+// 解析配置；每次 reload 前先 free_images()（缓存在 pa_image.c）
 void load_conf(void)
 {
     unsigned long sz = 0;
@@ -157,6 +151,10 @@ void load_conf(void)
     g_nranges = 0;
     g_scan_pid = 0;
     g_nbuild = 0;
+    /* 关键：scope 必须每次从配置重读。之前漏了这行，切回「仅 App」后
+     * g_scope_all 还是 1，整机伪装会一直生效到重启。 */
+    g_scope_all = 0;
+    g_buildmem = 0;
 
     buf = read_all(CONF_PATH, &sz);
     if (!buf) { pr_err("proparea: no config %s\n", CONF_PATH); return; }
@@ -240,10 +238,16 @@ void load_conf(void)
                 } else if (strcmp(line, "scope") == 0) {
                     g_scope_all = (strcmp(eq + 1, "all") == 0);
                     pr_info("proparea: scope=%s\n", g_scope_all ? "all" : "app");
+                } else if (strcmp(line, "buildmem") == 0) {
+                    g_buildmem = (eq[1] == '1');
+                    pr_info("proparea: buildmem=%d\n", g_buildmem);
                 } else if (key_forbidden(line)) {
                     pr_err("proparea: refuse %s (protected key)\n", line);
                 } else if (g_nkeys < MAX_KEYS && strlen(line) < KEY_LEN &&
                            strlen(eq + 1) < VAL_LEN) {
+                    const char *hint = key_risk_hint(line);
+                    if (hint)
+                        pr_warn("proparea: RISK %s: %s\n", line, hint);
                     memset(g_keys[g_nkeys], 0, KEY_LEN);
                     memset(g_vals[g_nkeys], 0, VAL_LEN);
                     strncat(g_keys[g_nkeys], line, KEY_LEN - 1);
@@ -261,12 +265,17 @@ void load_conf(void)
     }
     p_vfree(buf);
 
-    // build.FIELD=值 自动映射到对应属性键，保证属性区与 Build 一致
+    /* build.FIELD=值 自动映射到对应属性键，保证属性区与 Build 一致。
+     * 注意：用户显式写了的属性键优先。否则配置里残留的 build.MODEL=S
+     * 会把刚填的 ro.product.model=SM-S918B 覆盖成 S（线上踩过）。 */
     for (i = 0; i < g_nbuild; i++) {
         const char *pk;
         if (!g_build[i].name[0] || !g_build[i].to[0]) continue;
         pk = field_to_prop(g_build[i].name);
-        if (pk) add_key(pk, g_build[i].to);
+        if (!pk) continue;
+        if (key_forbidden(pk)) continue;
+        if (find_key(pk) >= 0) continue;      /* 显式属性优先 */
+        add_key(pk, g_build[i].to);
     }
 
     /* 反向：用户只改了 ro.product.* 这类属性时，自动补一条 build.X，
@@ -291,8 +300,10 @@ void load_conf(void)
         }
     }
 
+    /* 先建 key 索引再预构建镜像：否则 patch 扫描时桶链还没初始化 */
+    keys_index_init();
     for (i = 0; i < g_nctxnames; i++) build_image(g_ctxs[i]);
     resolve_packages();
-    pr_info("proparea: cfg pkgs=%d uids=%d keys=%d ctx=%d\n",
-            g_npkgs, g_nuids, g_nkeys, g_nctx);
+    pr_info("proparea: cfg pkgs=%d uids=%d keys=%d ctx=%d scope=%s\n",
+            g_npkgs, g_nuids, g_nkeys, g_nctx, g_scope_all ? "all" : "app");
 }

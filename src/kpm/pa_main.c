@@ -22,9 +22,23 @@ static long ctl0(const char *args, char *__user out_msg, int outlen)
     if (!strcmp(args, "reload")) {
         int hr = install_hooks();   /* 配置坏掉时 init 可能早退，这里兜底重装 */
         free_images();
+        build_reset();
         load_conf();
-        g_ready = (hr == 0 && g_nuids > 0 && g_nctx > 0 && g_nkeys > 0);
-        pr_info("proparea: reloaded ready=%d hooks=%d\n", (int)g_ready, (int)g_hooks);
+        /* ctx 只是预构建快路径，没写 ctx 也能按需现造；整机模式不需要 package/uid。
+         * 以前这里要求 g_nuids>0 && g_nctx>0，导致「清空勾选 + 整机」或
+         * 「不写 ctx」保存后模块直接 ready=0（看起来像没生效）。 */
+        g_ready = (hr == 0 && g_nkeys > 0 && (g_scope_all || g_nuids > 0));
+        if (g_ready) {
+            if (g_scope_all) {
+                int n = patch_real_areas();
+                pr_info("proparea: patch_real_areas -> %d area(s)\n", n);
+            } else {
+                restore_real_areas();
+            }
+        }
+        pr_info("proparea: reloaded ready=%d hooks=%d scope=%s uids=%d ctx=%d keys=%d\n",
+                (int)g_ready, (int)g_hooks, g_scope_all ? "all" : "app",
+                g_nuids, g_nctx, g_nkeys);
         return 0;
     }
 
@@ -115,6 +129,10 @@ static long ctl0(const char *args, char *__user out_msg, int outlen)
         int i, ok = 0;
         void *pidp;
         struct task_struct *t;
+        if (!g_buildmem) {
+            pr_info("proparea: sync skipped (buildmem=0, 属性层不受影响)\n");
+            return 0;
+        }
         if (g_scan_pid <= 0) return -1;
         pidp = p_find_get_pid(g_scan_pid);
         if (!pidp) return -1;
@@ -140,6 +158,10 @@ static long ctl0(const char *args, char *__user out_msg, int outlen)
         unsigned long total = 0;
         void *pidp;
         struct task_struct *t;
+        if (!g_buildmem) {
+            pr_info("proparea: build patch disabled (buildmem=0)\n");
+            return 0;
+        }
         if (g_scan_pid <= 0 || g_nranges <= 0) return -1;
         pidp = p_find_get_pid(g_scan_pid);
         if (!pidp) return -1;
@@ -156,13 +178,15 @@ static long ctl0(const char *args, char *__user out_msg, int outlen)
 
     if (!strcmp(args, "disable")) {
         g_ready = false;
+        restore_real_areas();
         pr_info("proparea: disabled (hooks stay, pass-through)\n");
         return 0;
     }
 
     if (!strcmp(args, "status")) {
-        pr_info("proparea: ready=%d hooks=%d uids=%d keys=%d ctx=%d\n",
-                (int)g_ready, (int)g_hooks, g_nuids, g_nkeys, g_nctx);
+        pr_info("proparea: ready=%d hooks=%d scope=%s uids=%d keys=%d ctx=%d\n",
+                (int)g_ready, (int)g_hooks, g_scope_all ? "all" : "app",
+                g_nuids, g_nkeys, g_nctx);
         return 0;
     }
 
@@ -192,7 +216,8 @@ static int install_hooks(void)
         e4 = hook(g_d_path, (void *)my_d_path, (void **)&orig_d_path);
         pr_info("proparea: hook d_path=%d\n", (int)e4);
     }
-    pr_info("proparea: hooks openat=%d readlinkat=%d\n", (int)e1, (int)e2);
+    pr_info("proparea: hooks openat=%d readlinkat=%d d_path=%d\n",
+            (int)e1, (int)e2, (int)e4);
     g_hooks = true;
     return 0;
 }
@@ -225,15 +250,25 @@ static long proparea_init(const char *args, const char *event, void *reserved)
     RESOLVE(p_vm_mmap, "vm_mmap");
     RESOLVE(p_find_vma, "find_vma");
 
+    /* 可选：优先 ktime_get_ns，其次 jiffies（本机 5.10 只有后者）；都没有就只靠 serial */
+    p_ktime_get_ns = (void *)k_lookup("ktime_get_ns");
+    p_jiffies = (unsigned long *)k_lookup("jiffies");
+    pr_info("proparea: clock ktime_ns=%lx jiffies=%lx\n",
+            (unsigned long)p_ktime_get_ns, (unsigned long)p_jiffies);
+
     if (install_hooks() != 0) return 0;
 
     load_conf();
-    g_ready = (g_nuids > 0 && g_nctx > 0 && g_nkeys > 0);
+    g_ready = (g_nkeys > 0 && (g_scope_all || g_nuids > 0));
+    if (g_ready && g_scope_all) {
+        int n = patch_real_areas();
+        pr_info("proparea: init patch_real_areas -> %d area(s)\n", n);
+    }
     if (!g_ready)
-        pr_err("proparea: config incomplete (uids=%d ctx=%d keys=%d), hooks ready but idle\n",
-               g_nuids, g_nctx, g_nkeys);
-    pr_info("proparea: ready=%d uids=%d ctx=%d keys=%d\n",
-            (int)g_ready, g_nuids, g_nctx, g_nkeys);
+        pr_err("proparea: config incomplete (scope=%s uids=%d ctx=%d keys=%d), hooks ready but idle\n",
+               g_scope_all ? "all" : "app", g_nuids, g_nctx, g_nkeys);
+    pr_info("proparea: ready=%d scope=%s uids=%d ctx=%d keys=%d\n",
+            (int)g_ready, g_scope_all ? "all" : "app", g_nuids, g_nctx, g_nkeys);
     return 0;
 }
 
@@ -245,6 +280,7 @@ static long proparea_exit(void *reserved)
 #if USE_REPLACE_FD
     unhook_syscalln(__NR_openat, 0, after_openat);
     unhook_syscalln(__NR_readlinkat, before_readlinkat, 0);
+    restore_real_areas();
 #else
     unhook_syscalln(__NR_openat, before_openat, 0);
 #endif
@@ -256,7 +292,7 @@ static long proparea_exit(void *reserved)
 }
 
 KPM_NAME("kpm-proparea");
-KPM_VERSION("0.5.1");
+KPM_VERSION("0.6.0");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("you");
 KPM_DESCRIPTION("per-package system property area virtualization");
