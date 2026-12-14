@@ -144,8 +144,28 @@ expand_ctx() {
     chmod 644 "$f"
 }
 
+# 生成/刷新 ART 静态字段布局（Build / VERSION 字段名、类型、相对静态存储偏移）。
+# 小工具的 dex 在 tools/layout/，由 app_process 反射设备上的 framework 现场算，
+# 不同 Android/ART 版本不需要改模块里的表。
+ensure_layout() {
+    dex=$CONF_DIR/build_layout.dex
+    [ -f "$dex" ] || dex=/data/adb/modules/prop_kpm/build_layout.dex
+    [ -f "$dex" ] || return 0
+    sdk=$(getprop ro.build.version.sdk 2>/dev/null)
+    if [ ! -s "$CONF_DIR/build_layout.conf" ] || ! grep -q "^SDK $sdk" "$CONF_DIR/build_layout.conf" 2>/dev/null; then
+        CLASSPATH="$dex" app_process /system/bin com.gaiji.layout.Main > "$CONF_DIR/build_layout.conf.new" 2>/dev/null
+        if grep -q '^FIELD Build MODEL ref' "$CONF_DIR/build_layout.conf.new" 2>/dev/null; then
+            mv "$CONF_DIR/build_layout.conf.new" "$CONF_DIR/build_layout.conf"
+            echo "$(date) layout generated sdk=$sdk" >> "$LOG"
+        else
+            rm -f "$CONF_DIR/build_layout.conf.new"
+        fi
+    fi
+}
+
 # 真正触发内核重载（配置已就位）
 kpm_reload() {
+    ensure_layout
     if ! "$KP" kpm list 2>/dev/null | grep -q kpm-proparea; then
         [ -f "$CONF_DIR/prop_area.kpm" ] && "$KP" kpm load "$CONF_DIR/prop_area.kpm" >>"$LOG" 2>&1
     fi
@@ -271,6 +291,19 @@ while true; do
                         cp "$CACHE/prop_area.kpm" "$CONF_DIR/prop_area.kpm"
                         chmod 644 "$CONF_DIR/prop_area.kpm"
                     fi
+                    if [ -f "$CACHE/build_layout.dex" ]; then
+                        cp "$CACHE/build_layout.dex" "$CONF_DIR/build_layout.dex"
+                        chmod 644 "$CONF_DIR/build_layout.dex"
+                        rm -f "$CONF_DIR/build_layout.conf"
+                    fi
+                    if [ -f "$CACHE/build_fields.map" ]; then
+                        cp "$CACHE/build_fields.map" "$CONF_DIR/build_fields.map"
+                        chmod 644 "$CONF_DIR/build_fields.map"
+                    fi
+                    if [ -f "$CACHE/key_rules.conf" ]; then
+                        cp "$CACHE/key_rules.conf" "$CONF_DIR/key_rules.conf"
+                        chmod 644 "$CONF_DIR/key_rules.conf"
+                    fi
                     if "$KP" kpm list 2>/dev/null | grep -q kpm-proparea; then
                         # 已加载：只刷新配置，避免 unload 竞态
                         echo "already loaded"
@@ -301,6 +334,9 @@ while true; do
                     ;;
                 getconf)
                     cat "$CONF" 2>/dev/null
+                    ;;
+                fieldmap)
+                    cat "$CONF_DIR/build_fields.map" 2>/dev/null || cat /data/adb/modules/prop_kpm/build_fields.map 2>/dev/null
                     ;;
                 realprops)
                     # 整机模式下 App 自己 getprop 也会被伪装；控制台要显示「原值」，

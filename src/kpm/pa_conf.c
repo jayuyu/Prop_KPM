@@ -16,15 +16,78 @@ int g_scope_all;
 /* Build 内存改写（默认关） */
 int g_buildmem;
 
+/* 键限制规则可放在 /data/adb/kp-next/key_rules.conf（allow <完整键> / forbid <前缀>）；
+ * 没有该文件时回退内置的 Android 通用规则。 */
+#define MAX_KALLOW 24
+#define MAX_KFORBID 48
+static char g_kallow[MAX_KALLOW][64];
+static int g_nkallow;
+static char g_kforbid[MAX_KFORBID][64];
+static int g_nkforbid;
+static int g_krules_loaded;
+
+static void load_key_rules(void)
+{
+    unsigned long sz = 0;
+    char *buf, *line;
+    size_t pos = 0;
+
+    g_nkallow = g_nkforbid = 0;
+    g_krules_loaded = 0;
+    buf = read_all("/data/adb/kp-next/key_rules.conf", &sz);
+    if (!buf) return;
+    while (pos < sz) {
+        char *nl = memchr(buf + pos, '\n', sz - pos);
+        char *p, *key;
+        if (nl) *nl = 0;
+        line = buf + pos;
+        trim(line);
+        if (line[0] && line[0] != '#') {
+            p = line;
+            while (*p && *p != ' ' && *p != '\t') p++;
+            if (*p) *p++ = 0;
+            while (*p == ' ' || *p == '\t') p++;
+            key = p;
+            while (*p && *p != ' ' && *p != '\t') p++;
+            *p = 0;
+            if (key[0]) {
+                if (!strcmp(line, "allow") && g_nkallow < MAX_KALLOW)
+                    strncat(g_kallow[g_nkallow++], key, 63);
+                else if (!strcmp(line, "forbid") && g_nkforbid < MAX_KFORBID)
+                    strncat(g_kforbid[g_nkforbid++], key, 63);
+            }
+        }
+        if (!nl) break;
+        pos = (size_t)(nl - buf) + 1;
+    }
+    p_vfree(buf);
+    g_krules_loaded = (g_nkallow || g_nkforbid);
+    pr_info("proparea: key rules loaded allow=%d forbid=%d\n", g_nkallow, g_nkforbid);
+}
+
 /* 会改坏系统的键：整机模式下尤其危险，直接拒绝 */
 int key_forbidden(const char *k)
 {
+    /* Build 字段需要读这些键：单独放行（仅单 App 生效时影响很小） */
+    static const char *allow[] = {
+        "ro.boot.qemu", "ro.boot.container", "ro.boot.hardware.sku",
+        "ro.boot.product.hardware.sku"
+    };
     static const char *bad[] = {
-        "ro.boot.", "ro.secure", "ro.debuggable", "ro.build.type",
+        "ro.boot.", "ro.secure",
         "init.svc.", "persist.", "ro.crypto.", "sys.", "ro.adb.", "ro.kernel.",
         "ro.zygote", "ro.dalvik."
     };
     int i;
+    if (g_krules_loaded) {
+        for (i = 0; i < g_nkallow; i++)
+            if (!strcmp(k, g_kallow[i])) return 0;
+        for (i = 0; i < g_nkforbid; i++)
+            if (!strncmp(k, g_kforbid[i], strlen(g_kforbid[i]))) return 1;
+        return 0;
+    }
+    for (i = 0; i < (int)(sizeof(allow) / sizeof(allow[0])); i++)
+        if (!strcmp(k, allow[i])) return 0;
     for (i = 0; i < (int)(sizeof(bad) / sizeof(bad[0])); i++)
         if (!strncmp(k, bad[i], strlen(bad[i]))) return 1;
     return 0;
@@ -144,6 +207,8 @@ void load_conf(void)
     unsigned long pos = 0;
     int i;
 
+    load_key_rules();
+
     g_nkeys = 0;
     g_npkgs = 0;
     g_nuids = 0;
@@ -209,7 +274,8 @@ void load_conf(void)
                     char *dot = strstr(line + 6, ".from");
                     int nmlen = dot ? (int)(dot - (line + 6)) : (int)strlen(line + 6);
                     int idx = -1, j;
-                    if (nmlen > 23) nmlen = 23;
+                    if (nmlen > (int)sizeof(g_build[0].name) - 1)
+                        nmlen = (int)sizeof(g_build[0].name) - 1;
                     for (j = 0; j < g_nbuild; j++) {
                         if (!strncmp(g_build[j].name, line + 6, (size_t)nmlen) &&
                             g_build[j].name[nmlen] == 0) { idx = j; break; }
@@ -226,14 +292,6 @@ void load_conf(void)
                     if (idx >= 0) {
                         if (dot) strncat(g_build[idx].from, eq + 1, sizeof(g_build[idx].from) - 1);
                         else strncat(g_build[idx].to, eq + 1, sizeof(g_build[idx].to) - 1);
-                        /* int / 数组 / 与常量共享的字段：内存里不是普通 String，改不了 */
-                        if (!strcmp(g_build[idx].name, "SERIAL") ||
-                            !strcmp(g_build[idx].name, "SUPPORTED_ABIS") ||
-                            !strcmp(g_build[idx].name, "VERSION.SDK_INT") ||
-                            !strcmp(g_build[idx].name, "VERSION.PREVIEW_SDK_INT") ||
-                            !strcmp(g_build[idx].name, "TIME"))
-                            pr_err("proparea: build.%s not patchable (int/array/shared const), "
-                                   "property-only\n", g_build[idx].name);
                     }
                 } else if (strcmp(line, "scope") == 0) {
                     g_scope_all = (strcmp(eq + 1, "all") == 0);
@@ -285,22 +343,29 @@ void load_conf(void)
         for (i = 0; i < nk; i++) {
             const char *f = prop_to_field(g_keys[i]);
             int j, have = 0;
-            if (!f || !g_vals[i][0]) continue;
-            for (j = 0; j < g_nbuild; j++)
-                if (!strcmp(g_build[j].name, f)) { have = 1; break; }
-            if (have) continue;
-            if (g_nbuild >= MAX_BUILD) {
-                pr_err("proparea: build table full, skip auto %s\n", f);
-                break;
+            if (!g_vals[i][0]) continue;
+            if (f) {
+                for (j = 0; j < g_nbuild; j++)
+                    if (!strcmp(g_build[j].name, f)) { have = 1; break; }
+                if (!have) {
+                    if (g_nbuild >= MAX_BUILD) {
+                        pr_err("proparea: build table full, skip auto %s\n", f);
+                    } else {
+                        memset(&g_build[g_nbuild], 0, sizeof(g_build[0]));
+                        strncat(g_build[g_nbuild].name, f, sizeof(g_build[0].name) - 1);
+                        strncat(g_build[g_nbuild].to, g_vals[i], sizeof(g_build[0].to) - 1);
+                        g_nbuild++;
+                    }
+                }
             }
-            memset(&g_build[g_nbuild], 0, sizeof(g_build[0]));
-            strncat(g_build[g_nbuild].name, f, sizeof(g_build[0].name) - 1);
-            strncat(g_build[g_nbuild].to, g_vals[i], sizeof(g_build[0].to) - 1);
-            g_nbuild++;
+            /* 一个属性对应多个 Build 字段（如 ro.build.version.sdk → VERSION.SDK +
+             * VERSION.SDK_INT + RESOURCES_SDK_INT，ro.build.type → TYPE + IS_*） */
+            build_derive_from_prop(g_keys[i], g_vals[i]);
         }
     }
 
     /* 先建 key 索引再预构建镜像：否则 patch 扫描时桶链还没初始化 */
+    build_layout_load();
     keys_index_init();
     for (i = 0; i < g_nctxnames; i++) build_image(g_ctxs[i]);
     resolve_packages();

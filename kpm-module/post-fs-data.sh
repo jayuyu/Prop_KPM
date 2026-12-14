@@ -16,6 +16,14 @@ done
 
 [ -f "$CONF_DIR/disable" ] && { log "disable flag, skip"; exit 0; }
 
+# 动态布局/映射/键规则：配置目录缺失时从模块目录补一份
+for f in build_layout.dex build_fields.map key_rules.conf; do
+    if [ ! -f "$CONF_DIR/$f" ] && [ -f "$MODDIR/$f" ]; then
+        cp -f "$MODDIR/$f" "$CONF_DIR/$f" 2>/dev/null
+        chmod 644 "$CONF_DIR/$f" 2>/dev/null
+    fi
+done
+
 KPM=$CONF_DIR/prop_area.kpm
 [ -f "$KPM" ] || KPM=$MODDIR/prop_area.kpm
 [ -f "$KPM" ] || { log "no kpm file"; exit 0; }

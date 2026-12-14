@@ -21,5 +21,11 @@ if [ -f "$MODDIR/gaiji.apk" ]; then
     cp -f "$MODDIR/gaiji.apk" /data/local/tmp/gaiji.apk
     chmod 644 /data/local/tmp/gaiji.apk
 fi
+for f in build_layout.dex build_fields.map key_rules.conf; do
+    if [ -f "$MODDIR/$f" ]; then
+        cp -f "$MODDIR/$f" "$CONF_DIR/$f"
+        chmod 644 "$CONF_DIR/$f"
+    fi
+done
 
 echo "prop_kpm installed: $(ls -l "$CONF_DIR/prop_area.kpm" 2>/dev/null)"

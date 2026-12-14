@@ -183,6 +183,111 @@ static long ctl0(const char *args, char *__user out_msg, int outlen)
         return 0;
     }
 
+    if (!strcmp(args, "slots")) {
+        void *pidp;
+        struct task_struct *t;
+        unsigned long base, a;
+        char s[80];
+        int off;
+        if (g_scan_pid <= 0) return -1;
+        pidp = p_find_get_pid(g_scan_pid);
+        if (!pidp) return -1;
+        t = p_get_pid_task(pidp, 0);
+        if (!t) return -1;
+        if (!build_anchor(t) || !g_slot_base) {
+            pr_err("proparea: slots no anchor pid=%d\n", g_scan_pid);
+            p_put_task_struct(t);
+            return -1;
+        }
+        base = g_slot_base;
+        pr_info("proparea: slots base=%lx pid=%d\n", base, g_scan_pid);
+        for (off = -0x100; off <= 0x100; off += 4) {
+            unsigned int w;
+            a = base + off;
+            w = rd32(t, a);
+            if (w == 0) {
+                pr_info("proparea: slot %+d @%lx = 0\n", off, a);
+            } else if (read_str_obj(t, (unsigned long)w, s, sizeof(s)) == 0) {
+                pr_info("proparea: slot %+d @%lx -> %x \"%s\"\n", off, a, w, s);
+            } else {
+                pr_info("proparea: slot %+d @%lx = %x\n", off, a, w);
+            }
+        }
+        p_put_task_struct(t);
+        return 0;
+    }
+
+    if (!strcmp(args, "vslots")) {
+        void *pidp;
+        struct task_struct *t;
+        unsigned long base, a;
+        char s[80];
+        int off;
+        if (g_scan_pid <= 0) return -1;
+        pidp = p_find_get_pid(g_scan_pid);
+        if (!pidp) return -1;
+        t = p_get_pid_task(pidp, 0);
+        if (!t) return -1;
+        if (!build_anchor(t) || !g_slot_ver) {
+            pr_err("proparea: vslots no anchor pid=%d\n", g_scan_pid);
+            p_put_task_struct(t);
+            return -1;
+        }
+        base = g_slot_ver;
+        pr_info("proparea: vslots base=%lx pid=%d\n", base, g_scan_pid);
+        for (off = -0x40; off <= 0x40; off += 4) {
+            unsigned int w;
+            a = base + off;
+            w = rd32(t, a);
+            if (w == 0)
+                pr_info("proparea: vslot %+d @%lx = 0\n", off, a);
+            else if (read_str_obj(t, (unsigned long)w, s, sizeof(s)) == 0)
+                pr_info("proparea: vslot %+d @%lx -> %x \"%s\"\n", off, a, w, s);
+            else
+                pr_info("proparea: vslot %+d @%lx = %x\n", off, a, w);
+        }
+        p_put_task_struct(t);
+        return 0;
+    }
+
+    if (!strcmp(args, "arrs")) {
+        void *pidp;
+        struct task_struct *t;
+        unsigned long base, slot;
+        int idxs[3] = {20, 21, 22};
+        int i, k;
+        if (g_scan_pid <= 0) return -1;
+        pidp = p_find_get_pid(g_scan_pid);
+        if (!pidp) return -1;
+        t = p_get_pid_task(pidp, 0);
+        if (!t) return -1;
+        if (!build_anchor(t) || !g_slot_base) {
+            pr_err("proparea: arrs no anchor\n");
+            p_put_task_struct(t);
+            return -1;
+        }
+        base = g_slot_base;
+        for (i = 0; i < 3; i++) {
+            unsigned int arr;
+            char s[64];
+            slot = base + (unsigned long)((long)(idxs[i] - 12) * 4L);
+            arr = rd32(t, slot);
+            pr_info("proparea: arr idx=%d slot=%lx arr=%x words: %x %x %x %x %x %x %x %x\n",
+                    idxs[i], slot, arr, rd32(t, arr), rd32(t, arr + 4), rd32(t, arr + 8),
+                    rd32(t, arr + 12), rd32(t, arr + 16), rd32(t, arr + 20),
+                    rd32(t, arr + 24), rd32(t, arr + 28));
+            for (k = 0; k < 4; k++) {
+                unsigned int e = rd32(t, arr + 12 + (unsigned long)k * 4);
+                if (e && read_str_obj(t, (unsigned long)e, s, sizeof(s)) == 0)
+                    pr_info("proparea: arr[%d] e=%x \"%s\"\n", k, e, s);
+                else
+                    pr_info("proparea: arr[%d] e=%x\n", k, e);
+            }
+        }
+        p_put_task_struct(t);
+        return 0;
+    }
+
     if (!strcmp(args, "status")) {
         pr_info("proparea: ready=%d hooks=%d scope=%s uids=%d keys=%d ctx=%d\n",
                 (int)g_ready, (int)g_hooks, g_scope_all ? "all" : "app",
@@ -210,6 +315,16 @@ static int install_hooks(void)
     e2 = 0;
 #endif
     if (e1) { pr_err("proparea: hook openat failed %d\n", (int)e1); return -1; }
+
+    /* 更早的触发点：进程切 uid / 改 comm 时就把继承的属性区 VMA 换掉 */
+    {
+        hook_err_t e3 = hook_syscalln(__NR_setresuid, 3, 0, after_priv_change, 0);
+        hook_err_t e5 = hook_syscalln(__NR_setuid, 1, 0, after_priv_change, 0);
+        hook_err_t e6 = hook_syscalln(__NR_prctl, 5, 0, after_priv_change, 0);
+        hook_err_t e7 = hook_syscalln(__NR_clone, 5, 0, after_clone, 0);
+        pr_info("proparea: hooks priv setresuid=%d setuid=%d prctl=%d clone=%d\n",
+                (int)e3, (int)e5, (int)e6, (int)e7);
+    }
 
     g_d_path = (void *)k_lookup("d_path");
     if (g_d_path) {
@@ -249,6 +364,11 @@ static long proparea_init(const char *args, const char *event, void *reserved)
     RESOLVE(p_put_task_struct, "put_task_struct");
     RESOLVE(p_vm_mmap, "vm_mmap");
     RESOLVE(p_find_vma, "find_vma");
+    RESOLVE(p_down_read, "down_read");
+    RESOLVE(p_up_read, "up_read");
+    RESOLVE(p_down_write, "down_write");
+    RESOLVE(p_up_write, "up_write");
+    RESOLVE(p_do_mmap, "do_mmap");
 
     /* 可选：优先 ktime_get_ns，其次 jiffies（本机 5.10 只有后者）；都没有就只靠 serial */
     p_ktime_get_ns = (void *)k_lookup("ktime_get_ns");
@@ -280,6 +400,10 @@ static long proparea_exit(void *reserved)
 #if USE_REPLACE_FD
     unhook_syscalln(__NR_openat, 0, after_openat);
     unhook_syscalln(__NR_readlinkat, before_readlinkat, 0);
+    unhook_syscalln(__NR_setresuid, 0, after_priv_change);
+    unhook_syscalln(__NR_setuid, 0, after_priv_change);
+    unhook_syscalln(__NR_prctl, 0, after_priv_change);
+    unhook_syscalln(__NR_clone, 0, after_clone);
     restore_real_areas();
 #else
     unhook_syscalln(__NR_openat, before_openat, 0);

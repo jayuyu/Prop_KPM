@@ -1,4 +1,4 @@
-# Prop_KPM
+﻿# Prop_KPM
 
 > 用 KernelPatch 模块（KPM）在内核层做「按进程」的 Android 属性伪装：只让配置过的 App 看到假属性，其他进程完全不受影响。
 
@@ -34,15 +34,17 @@ App 读属性
 
 | scope | 生效方式 |
 |---|---|
-| `scope=app`（默认） | `open` 钩子 + 假镜像；只影响勾选 App **之后 exec 的进程**（getprop 子进程、shell 工具等）。App 自身从 zygote fork、继承 zygote 的属性映射，内核钩子管不到 |
+| `scope=app`（默认） | 目标 App 进程内替换从 zygote 继承的属性区 VMA（`setresuid/prctl/openat` 钩子触发，`find_vma` + `do_mmap(MAP_FIXED)`）；后续 open 属性区走 `replace_fd` 换每次新建的假镜像；`Build.*` 静态 String 另由 `buildmem=1` 改内存 |
 | `scope=all` | **直接改写真实属性区**（tmpfs 共享页）：设置、App 内部、`Build.*` 全部生效；停用/切回单 App 时按 key 还原 |
 
 > 整机模式在 post-fs-data（约 3.6s）把真实属性区改掉，zygote（约 4.2s）再读就是假值，
 > 所以「关于本机 → 型号」会变成配置的机型，App 里的 `Build.MODEL` 也一致。
 > 不是替换 fd，不会出现 tmpfs 上下文导致的 avc 刷屏。
 >
-> 单 App 模式的边界是内核方案本身决定的：App 进程不 exec，属性区 mmap 从 zygote 继承，
-> 只有它 fork 出来的新进程会重新 open。要按单个 App 精确伪装，需要 Zygisk/LSPosed 进程内 hook。
+> 单 App 模式：App 从 zygote fork，属性区 mmap 是继承来的。进程第一次进
+> `setresuid` / `prctl` / `openat` 钩子时，把该进程里继承的属性区 VMA 换成假镜像，
+> 所以进程内的反射、`__system_property_get/find/read/read_callback` 也读假值；
+> `Build.*` 是 zygote 启动时就定型的静态 String，由 `buildmem=1` 的槽位内存改写负责。
 
 ## 整条链路
 
@@ -51,7 +53,7 @@ App 读属性
 1. **控制台**：勾选 App、改字段，写成配置文件，留一个请求文件。
 2. **root 助手**：常驻脚本，把配置搬到系统目录、自动补上字段所在的属性区域，再 `kpatch kpm ctl0 … reload`。
 3. **内核模块（整机模式）**：开机 post-fs-data 阶段把**真实属性区**里配置过的 key 改掉（tmpfs 共享页），zygote/所有进程随后读到的就是假值；停用时按 key 还原。
-4. **内核模块（单 App 模式）**：目标进程 `open` 属性区后 `replace_fd` 换成假镜像。
+4. **内核模块（单 App 模式）**：目标进程第一次进 `setresuid/prctl/openat` 钩子时，把继承的属性区 VMA 换成假镜像；之后 open 属性区时 `replace_fd` 换成每次新建的假镜像。
 5. **重启目标 App**：控制台保存后**不会**自动拉起 App，需要重启时点应用行尾的 ⟳（或设置页「重启已选应用」）。整机模式改写的是共享页，已运行进程也能立刻读到；`Build.*` 这类启动时定型的常量要重启一次才刷新。
 
 ## 组成
@@ -67,12 +69,26 @@ App 读属性
 - **整机模式：直接改写真实属性区**（`/dev/__properties__/<ctx>` 的 tmpfs 共享页）。
   `zygote` 启动前写完，所有进程（含设置、App 内部、`Build.*`）立刻看到假值；
   改之前按 key 备份真值，`disable` / 切回单 App / unload 时还原，不会回滚系统运行期改的其它属性
-- **单 App 模式：hook `__NR_openat`（after）**，命中属性区时 `replace_fd` 换成假镜像
-- **镜像缓存**：每个 ctx 只保留一份 shmem，所有进程共享；真实区 header 变化或 TTL（约 1s）到期才重建。
-  早期版本「每次 open 现造一份」，一个 getprop 子进程就留 8 份 128KB，整机模式几分钟就几千份 → OOM panic（pstore: `System is deadlocked on memory`）
+- **单 App 模式**：
+  - `setresuid` / `setuid` / `prctl` / `openat` 的 after 钩子：对目标 uid 进程用 `find_vma` 找到继承的 `/dev/__properties__/<ctx>` 只读 VMA，以 `do_mmap(MAP_FIXED|MAP_SHARED)` 换成假镜像。进程内反射、`__system_property_get/find/read/read_callback` 都读到假值；
+  - `openat` after 钩子：命中属性区时 `replace_fd` 换成**每次新建**的假镜像（各自独立的 `struct file` / `f_pos`），getprop 子进程、直接 `open()` 的工具也读到假值
+- **镜像缓存**：每个 ctx 一份模板用于 VMA 替换；模板在真实区 header 变化或 TTL（约 1s）到期时重建。
+  早期版本「每次 open 现造一份共享缓存」，`f_pos` 被用完停在末尾导致后续 `read()` 读到 EOF，已改为 open 路径按需新建
 - **hook `__NR_readlinkat`（before）**：把 `(deleted)` 的假路径改回原路径
 - **inline hook `d_path`**：`/proc/self/maps` 这类内核自己拼路径的场合也做同样伪装
-- **`ctl0 sync`**：`Build.*` 进程内存改写，**默认关闭**（配置里显式 `buildmem=1` 才启用）。
+- **`ctl0 sync`（`buildmem=1`）**：`Build.*` / `Build.VERSION.*` 静态字段的进程内存改写。
+  **字段布局是动态生成的**：`tools/layout` 的小 dex 由 `app_process` 在设备上反射真实 `Build` 类，
+  按 ART 静态字段布局规则（引用字段 → 8 字节对齐 long → int → short → bool，组内按 dex 字段名序）
+  生成 `/data/adb/kp-next/build_layout.conf`（每行：`FIELD <Build|VERSION> <名字> <类型> <偏移>`），
+  模块按它算槽位，不依赖设备 ROM 的字段表；没有清单文件时才回退内置的 Android 13 表。
+  守护进程在系统 SDK 变化/清单缺失时会自动重新生成。
+  **属性 ↔ 字段映射 / 派生规则也是数据文件**：`/data/adb/kp-next/build_fields.map`
+  （`MAP <属性> <字段> [raw|bool|first|second|eq:<值>|codename_active]`、`ANCHOR <Build|VERSION> <属性>`），
+  覆盖 `ro.build.version.sdk → SDK/SDK_INT/RESOURCES_SDK_INT`、`ro.build.type → IS_*`、`abilist64 → CPU_ABI*` 等全部派生；
+  属性键放行/禁止表在 `/data/adb/kp-next/key_rules.conf`（`allow <键>` / `forbid <前缀>`）。
+  两个文件都由模块/控制台资产部署、可直接改文件后 reload，无需重编 KPM；缺失时才回退内置表。
+  控制台的字段↔属性联动表也改为向守护进程请求 `fieldmap` 动态获取。
+  **默认关闭**，配置里显式 `buildmem=1` 才启用（控制台有开关），同时守护进程才会跟踪 target pid 做 reload/sync。
   整机模式不需要它——属性区在 zygote 启动前就改好了
 
 属性区域采用「预构建 + 按需现造」：配置里的区域预构建成模板，其它区域在目标进程首次 open 时现场生成，**区域数量没有上限**。
@@ -113,7 +129,7 @@ cd app-ctrl
 
 前提：设备已 root（KernelSU / APatch）并装好 KernelPatch，`kpatch` 可用。
 
-1. **装模块**：从 [Releases](https://github.com/jayuyu/Prop_KPM/releases/latest) 下载 `PropKPM-ksu-v0.6.6.zip`，
+1. **装模块**：从 [Releases](https://github.com/jayuyu/Prop_KPM/releases/latest) 下载 `PropKPM-ksu-v0.6.8.zip`，
    KernelSU → 模块 → 从本地安装 → 重启。
    模块自带内核模块、root 助手和控制台 APK；开机脚本自动加载 KPM、启动助手，
    并把 APK 复制到 `/sdcard/Download/GaijiCtrl.apk`（另存一份 `/data/local/tmp/gaiji.apk`）。
@@ -185,20 +201,22 @@ buildmem=1                        # 可选：启用 Build.* 进程内存改写�
 ## 已知限制
 
 1. 只 hook 了 64 位 syscall 表，32 位进程不覆盖；
-2. `Build.PRODUCT` / `Build.BOARD` 真值相同，ART 里是同一个 String，只能改一个；
+2. `Build.*` 字段布局默认由设备上生成的 `build_layout.conf` 提供（`tools/layout` 的 app_process 小工具）；生成失败时才回退内置 Android 13 表；
+   String 布局按 Android 10+ 的 `count_=(length<<1)|flag` 处理（UTF-16 串跳过，改写时清 `hash_code_`）；
 3. 整机模式改的是真实属性区：**所有**进程都会看到假值（包括系统服务）；停用/重启会恢复；
-4. 单 App 模式只能影响该 App 之后 exec 的进程。App 从 zygote fork、继承 zygote 的属性 mmap，
-   内核 `open` 钩子管不到它内部的读取——要按单个 App 精确伪装，需要 Zygisk/LSPosed 进程内 hook；
-5. `Build.*` 进程内存改写默认关闭（`buildmem=1` 才开），ART 版本差异大，容易写坏 String 对象；
+4. 单 App 模式在目标进程第一次进 `setresuid/prctl/openat` 钩子时换 VMA；模块重载/保存配置前已经启动的 App 需要重启一次才生效；
+5. `Build.*` 进程内存改写默认关闭（`buildmem=1` 才开）；大范围 retarget/数组改写与 App 线程并发时可能扰动应用堆，建议只在需要时开；
 6. `build.prop` 文件是另一份数据源，不在本方案范围内；
-7. 同一 ctx 的镜像在所有进程间共享同一个 `struct file`，`f_pos` 也随之共享。Android 自己读属性走 `mmap`，不受影响；直接 `read()` 整个属性区的小工具并发时会互相干扰；
+7. 直接 `read()` 属性区的工具：每次 open 都是独立镜像，`f_pos` 互不影响；VMA 替换给继承映射用的是共享模板镜像，Android 自己读属性走 mmap 不受影响；
 8. 整机模式下 `getprop` 读到的也是假值（真实值只存在内核的 key 备份里），控制台的「原值」会显示当前值；
 9. 整机改写在开机时做一次：之后被系统重新 set 的非 `ro.*` 属性（实测 `gsm.version.baseband`）会回到真值；
    需要时在控制台再点一次「保存并重载」即可重新覆盖；
 10. **不要改 `ro.hardware` / `ro.board.platform` 这类硬件标识**。实测把 `ro.hardware` 改成 `qcom` 后，
     Pixel 相机 HAL 每次启动都 abort（`OrioleDeviceContext does not support current device qcom`），
     整机模式下会反复崩溃、把系统拖到卡死/触摸无响应。模块只告警不阻止，删掉这一行即可恢复；
-    已经卡死时：`touch /data/adb/kp-next/disable` 后重启，或 `kpatch kpm ctl0 kpm-proparea disable` 立即还原。
+    已经卡死时：`touch /data/adb/kp-next/disable` 后重启，或 `kpatch kpm ctl0 kpm-proparea disable` 立即还原；
+11. `Build.VERSION.SDK_INT` 等 int/bool/long 字段现在也会被 `buildmem` 改写（按布局清单偏移）；
+    把 `SDK_INT` 改得比系统真实值高可能让 App 按更高 API 调不存在的方法（实测 Android 13 上设 34 会让 WebView `NoSuchMethodError`），这种值请谨慎设。
 
 ## 致谢
 

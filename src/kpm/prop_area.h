@@ -28,13 +28,13 @@
 #define PROP_DIR   "/dev/__properties__/"
 #define SCAN_CONF  "/data/adb/kp-next/scan.conf"
 
-#define MAX_CTX    32      /* 属性区镜像缓存槽（配置 ctx + 运行时按需，统一缓存共享） */
+#define MAX_CTX    64      /* 属性区镜像缓存槽（配置 ctx + 运行时按需，统一缓存共享） */
 #define MAX_KEYS   512
 #define MAX_UIDS   128     /* 每个 package 一个 uid；之前 16 会静默丢掉第 17 个之后的 App */
 #define MAX_PKGS   128
 #define MAX_HITS   8
 #define MAX_RANGES 64
-#define MAX_BUILD  32
+#define MAX_BUILD  96
 
 #define CTX_LEN  96
 #define KEY_LEN  92
@@ -48,6 +48,7 @@
 #define OFF_TASK_MM           0x518
 #define OFF_TASK_REAL_PARENT  0x5D8
 #define OFF_TASK_COMM         0x790
+#define OFF_MM_MMAP_LOCK      0x70   /* BTF: mm_struct.mmap_lock（匿名 union 内，union 偏移 0） */
 #define OFF_VMA_START         0x0
 #define OFF_VMA_END           0x8
 #define OFF_VMA_FILE          0xA0
@@ -102,6 +103,15 @@ extern void (*p_put_task_struct)(struct task_struct *);
 extern unsigned long (*p_vm_mmap)(struct file *, unsigned long, unsigned long, unsigned long,
                                  unsigned long, unsigned long);
 extern struct vm_area_struct *(*p_find_vma)(struct mm_struct *, unsigned long);
+extern void (*p_down_read)(void *);
+extern void (*p_up_read)(void *);
+extern void (*p_down_write)(void *);
+extern void (*p_up_write)(void *);
+extern unsigned long (*p_do_mmap)(struct file *, unsigned long, unsigned long,
+                                  unsigned long, unsigned long, unsigned long,
+                                  unsigned long *, void *);
+/* 读取 ART String 对象内容（本机 glen=字符数×2 的约定）；成功返回 0 */
+int read_str_obj(struct task_struct *t, unsigned long obj, char *out, int outlen);
 /* 时间戳（动态属性 TTL 刷新用）；解析失败时为 0 */
 extern unsigned long long (*p_ktime_get_ns)(void);
 extern unsigned long *p_jiffies;
@@ -140,6 +150,8 @@ void restore_real_areas(void);
 struct file *img_acquire(const char *ctx);
 /* 配置里的 key 建索引，patch 扫描时按首字节过滤（避免 512 key × 32K 位置全量 memcmp） */
 void keys_index_init(void);
+/* 取缓存槽的 file 引用（不构建）；未就绪返回 0 */
+struct file *img_ref_slot(int idx);
 
 // ---- pa_conf.c：配置 ----
 extern char g_keys[MAX_KEYS][KEY_LEN];
@@ -153,12 +165,17 @@ extern char g_ctxs[MAX_CTX][CTX_LEN];
 extern int g_nctxnames;
 
 // ---- pa_build.c：Build 字段 ----
-struct build_ent { char name[24]; char from[96]; char to[96]; };
+struct build_ent { char name[48]; char from[96]; char to[96]; };
 extern struct build_ent g_build[MAX_BUILD];
 extern int g_nbuild;
 extern unsigned long g_slot_base;   /* Build 类静态区锚点（MODEL 槽） */
 extern unsigned long g_slot_ver;    /* Build.VERSION 类静态区锚点（SECURITY_PATCH 槽） */
 void build_reset(void);
+void build_auto_add(const char *name, const char *to);
+void build_derive_from_prop(const char *prop, const char *val);
+void build_layout_load(void);
+void pa_img_reset_after_fork(void);
+void pa_prop_reset_after_fork(void);
 
 // ---- pa_scan.c：调试扫描 ----
 extern int g_scan_pid;
@@ -211,7 +228,8 @@ unsigned long find_text_in(struct task_struct *t, unsigned long s, unsigned long
 unsigned long find_ptr_in(struct task_struct *t, unsigned long s, unsigned long e,
                           unsigned int val, unsigned long maxlo, int *found);
 unsigned long find_scratch(struct task_struct *t, unsigned long s, unsigned long e,
-                           unsigned int klass, int need);
+                           unsigned int klass, int need,
+                           unsigned long *used, int nused);
 
 // ---- pa_conf.c ----
 void trim(char *s);
@@ -232,6 +250,8 @@ int match_ctx(const char *path);
 void before_readlinkat(hook_fargs4_t *args, void *udata);
 void after_openat(hook_fargs4_t *args, void *udata);
 void before_openat(hook_fargs4_t *args, void *udata);
+void after_priv_change(hook_fargs4_t *args, void *udata);
+void after_clone(hook_fargs4_t *args, void *udata);
 char *my_d_path(const void *path, char *buf, int buflen);
 
 // ---- pa_build.c ----

@@ -23,6 +23,13 @@ void (*p_put_task_struct)(struct task_struct *);
 unsigned long (*p_vm_mmap)(struct file *, unsigned long, unsigned long, unsigned long,
                            unsigned long, unsigned long);
 struct vm_area_struct *(*p_find_vma)(struct mm_struct *, unsigned long);
+void (*p_down_read)(void *);
+void (*p_up_read)(void *);
+void (*p_down_write)(void *);
+void (*p_up_write)(void *);
+unsigned long (*p_do_mmap)(struct file *, unsigned long, unsigned long,
+                           unsigned long, unsigned long, unsigned long,
+                           unsigned long *, void *);
 unsigned long long (*p_ktime_get_ns)(void);
 unsigned long *p_jiffies;
 
@@ -103,7 +110,9 @@ unsigned long find_string_in(struct task_struct *t, unsigned long s, unsigned lo
             klass = rd32(t, a - 16);
             if (klass < 0x6f000000 || klass > 0x71200000) continue;  // 不是 String
             glen = rd32(t, a - 8);
-            if (glen != (unsigned int)(len * 2)) continue;           // 长度按字节计
+            /* Android 10+ ART String：count_ = (length<<1) | flag（0=Latin1 压缩，1=UTF16） */
+            if ((glen & 1u) != 0) continue;
+            if (glen != (unsigned int)(len * 2)) continue;           // 必须是被压缩的 Latin1 串
             if (rd8(t, a + (unsigned long)len) != 0) continue;       // 后面还有字符
             *found = 1;
             p_vfree(buf);
@@ -168,9 +177,33 @@ unsigned long find_ptr_in(struct task_struct *t, unsigned long s, unsigned long 
     return 0;
 }
 
+// 读取 ART String 对象内容（本机 glen=字符数×2 的约定）；成功返回 0
+int read_str_obj(struct task_struct *t, unsigned long obj, char *out, int outlen)
+{
+    unsigned int k, len;
+    int i, n;
+
+    if (!obj || outlen < 2) return -1;
+    k = rd32(t, obj);
+    if (k < 0x6f000000 || k > 0x76000000) return -1;   /* klass 在 boot image/zygote 区 */
+    len = rd32(t, obj + 8);
+    if ((len & 1u) != 0) return -1;                     /* UTF16 串：不做文本比较 */
+    if (len < 2 || len > 0x400) return -1;
+    n = (int)(len >> 1);                                /* count_ 是 (length<<1) */
+    if (n > outlen - 1) n = outlen - 1;
+    if (p_access_process_vm(t, obj + 16, out, n, 0x8) != n) return -1;
+    out[n] = 0;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)out[i];
+        if (c < 0x20 || c > 0x7e) return -1;
+    }
+    return 0;
+}
+
 // 找一块可用的 String 对象空间：klass 匹配、length 够、内容是可见 ASCII
 unsigned long find_scratch(struct task_struct *t, unsigned long s, unsigned long e,
-                           unsigned int klass, int need)
+                           unsigned int klass, int need,
+                           unsigned long *used, int nused)
 {
     const unsigned long chunk = 1UL << 16;
     char *buf = p_vmalloc(chunk);
@@ -181,11 +214,19 @@ unsigned long find_scratch(struct task_struct *t, unsigned long s, unsigned long
         int i;
         if (p_access_process_vm(t, p, buf, len, 0x8) != len) continue;
         for (i = 0; i + 16 + need <= len; i += 8) {
-            unsigned int k, l, q;
-            int ok = 1;
+            unsigned int k, l, q, m;
+            int ok = 1, u;
+            unsigned long cand;
             memcpy(&k, buf + i, 4);
             if (k != klass) continue;
+            memcpy(&m, buf + i + 4, 4);
+            if (m != 0) continue;                       /* monitor 必须 unlocked，降低误判 */
+            cand = p + (unsigned long)i;
+            for (u = 0; u < nused; u++)
+                if (used[u] == cand) { ok = 0; break; }
+            if (!ok) continue;
             memcpy(&l, buf + i + 8, 4);
+            if ((l & 1u) != 0) continue;                 /* 只复用 Latin1 压缩串 */
             if ((int)l < need || (int)l > need + 0x100) continue;
             for (q = 0; q < (unsigned int)need; q++) {
                 unsigned char ch = (unsigned char)buf[i + 16 + q];
@@ -193,7 +234,7 @@ unsigned long find_scratch(struct task_struct *t, unsigned long s, unsigned long
             }
             if (!ok) continue;
             p_vfree(buf);
-            return p + (unsigned long)i;
+            return cand;
         }
     }
     p_vfree(buf);

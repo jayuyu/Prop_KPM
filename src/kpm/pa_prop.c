@@ -1,10 +1,13 @@
 // pa_prop.c —— 属性采集 hook
 //
-// 两条路径：
-//   1) 整机模式：直接改真实属性区文件（tmpfs 共享页），zygote/所有进程立刻看到假值
-//      —— 见 pa_image.c 的 patch_real_areas()
-//   2) 单 App 模式：open("/dev/__properties__/...") 返回后 replace_fd 换成假镜像
-//      （只影响之后 exec 的进程；App 从 zygote fork、继承映射，这条路径管不到）
+// 单 App 模式（scope=app）两条路径：
+//   1) 进程内继承的映射：目标进程第一次进 setresuid/setuid/prctl/openat 钩子时，
+//      用 find_vma 找到 /dev/__properties__/<ctx> 的只读 VMA，以 do_mmap(MAP_FIXED)
+//      换成假镜像 —— 之后反射、__system_property_get/find/read/read_callback 都读假值
+//   2) 之后新 open 属性区的（exec 出来的子进程、直接 open 的工具）：after_openat
+//      用 replace_fd 换成每次新建的假镜像（独立 f_pos）
+// 整机模式（scope=all）：不走 fd 替换，见 pa_image.c 的 patch_real_areas()
+//   —— 在 zygote 启动前直接改真实属性区（tmpfs 共享页）
 //
 // 另外：
 //   readlink("/proc/self/fd/N")  -> before_readlinkat 还原原路径
@@ -25,6 +28,152 @@ static bool scope_match(void)
     return uid_target(current_uid());
 }
 
+/* ---------- 单 App：把继承自 zygote 的真实属性区 VMA 换成假镜像 ----------
+ * App 从 zygote fork 后，属性区的 mmap 是继承来的，bionic 之后直接读这块
+ * 内存，不再走 openat。这里在目标 uid 进程第一次进 openat 钩子时，读它自己的
+ * /proc/self/maps，把路径是 /dev/__properties__/<ctx> 的只读共享 VMA 用
+ * vm_mmap(MAP_FIXED) 换成缓存里的假镜像；之后进程内的 __system_property_get /
+ * __system_property_find / __system_property_read / read_callback 全部读到假值。
+ * Build.* 静态字段另由 buildmem 的字符串 patch 处理。 */
+struct swap_mark { void *mm; };
+static struct swap_mark g_swapped_mm[64];
+static volatile int g_swap_count;
+static volatile int g_swap_lock;
+
+void pa_prop_reset_after_fork(void) { __atomic_store_n(&g_swap_lock, 0, __ATOMIC_RELEASE); }
+
+static int swap_seen(void *mm)
+{
+    int i, n = __atomic_load_n(&g_swap_count, __ATOMIC_ACQUIRE);
+    if (n > 64) n = 64;
+    for (i = 0; i < n; i++)
+        if (g_swapped_mm[i].mm == mm) return 1;
+    return 0;
+}
+
+static void swap_record(void *mm)
+{
+    int n = __atomic_load_n(&g_swap_count, __ATOMIC_RELAXED);
+    if (n < 64) {
+        g_swapped_mm[n].mm = mm;
+        __atomic_store_n(&g_swap_count, n + 1, __ATOMIC_RELEASE);
+    } else {
+        memmove(&g_swapped_mm[0], &g_swapped_mm[1], sizeof(g_swapped_mm[0]) * 63);
+        g_swapped_mm[63].mm = mm;
+    }
+}
+
+static unsigned long hex_ul(const char *s, const char **end)
+{
+    unsigned long v = 0;
+    int d;
+    while ((d = hexval(*s)) >= 0) { v = v * 16 + (unsigned long)d; s++; }
+    *end = s;
+    return v;
+}
+
+static int swap_one_range(void *mm, unsigned long start, unsigned long end, int idx)
+{
+    struct file *img;
+    unsigned long len = end - start;
+    unsigned long ret, populate = 0;
+    struct { void *next, *prev; } uf;
+    if (len == 0 || len > g_imgs[idx].size) return 0;
+    img = img_ref_slot(idx);
+    if (!img) return 0;
+    /* 直接调 do_mmap（已在 vm_mmap_pgoff 里做过 security_mmap_file）会跳过
+     * SELinux 的 file:map 检查：我们的假镜像在 tmpfs 上，enforcing 下
+     * untrusted_app 映射 tmpfs 文件会被拒（EACCES）。caller 已按当前 mm 加写锁。 */
+    uf.next = &uf; uf.prev = &uf;
+    p_down_write((char *)mm + OFF_MM_MMAP_LOCK);
+    ret = p_do_mmap(img, start, len, K_PROT_READ, K_MAP_SHARED | K_MAP_FIXED,
+                    0, &populate, &uf);
+    p_up_write((char *)mm + OFF_MM_MMAP_LOCK);
+    p_fput(img);
+    if ((long)ret < 0 && (long)ret > -4096) {
+        pr_err("proparea: swap do_mmap @%lx len=%lu failed %ld\n", start, len, (long)ret);
+        return 0;
+    }
+    pr_info("proparea: swapped vma @%lx-%lx ctx=%s\n", start, end, g_imgs[idx].ctx);
+    return 1;
+}
+
+static int match_vma_inode(struct vm_area_struct *vma)
+{
+    struct file *f = vma_file(vma);
+    struct inode *ino;
+    int i;
+    if (!f) return -1;
+    ino = file_inode_(f);
+    if (!ino) return -1;
+    if (vma_flags(vma) & 2) return -1;      /* VM_WRITE：别动写映射 */
+    for (i = 0; i < g_nctx && i < MAX_CTX; i++) {
+        if (!__atomic_load_n(&g_imgs[i].ready, __ATOMIC_ACQUIRE)) continue;
+        if (g_imgs[i].real_ino == ino) return i;
+    }
+    return -1;
+}
+
+static void swap_inherited_vmas(void)
+{
+    void *mm = task_mm(current);
+    struct vm_area_struct *vma;
+    struct { unsigned long start, end; int idx; } hits[64];
+    int n = 0, i, ok = 0;
+    unsigned long addr = 0;
+
+    if (!mm || !p_find_vma || !p_do_mmap || !p_down_read || !p_up_read) return;
+    if (swap_seen(mm)) return;
+    if (__atomic_exchange_n(&g_swap_lock, 1, __ATOMIC_ACQ_REL)) return;
+
+    p_down_read((char *)mm + OFF_MM_MMAP_LOCK);
+    while (n < 64) {
+        vma = p_find_vma((struct mm_struct *)mm, addr);
+        if (!vma) break;
+        addr = vma_end(vma);
+        if (addr == 0) break;
+        i = match_vma_inode(vma);
+        if (i >= 0) {
+            hits[n].start = vma_start(vma);
+            hits[n].end = addr;
+            hits[n].idx = i;
+            n++;
+        }
+    }
+    p_up_read((char *)mm + OFF_MM_MMAP_LOCK);
+
+    for (i = 0; i < n; i++)
+        ok += swap_one_range(mm, hits[i].start, hits[i].end, hits[i].idx);
+    /* 只有真的换成功才记入已处理表；失败（例如此时还在 zygote SELinux 域，
+     * security_mmap_file 返回 -EACCES）留给后面的 prctl/openat 钩子重试。 */
+    if (ok > 0) swap_record(mm);
+    __atomic_store_n(&g_swap_lock, 0, __ATOMIC_RELEASE);
+    if (n > 0)
+        pr_info("proparea: vma swap uid=%u hits=%d ok=%d\n", current_uid(), n, ok);
+}
+
+/* 早期触发点：App 进程从 zygote fork 出来后，在真正跑到业务代码之前一定会
+ * 经过 setuid/setresuid（切到 App uid）或 prctl（设置进程名）。在这些 syscall
+ * 的 after 钩子里做 VMA 替换，比等 openat 更早，保证进程内第一次读属性之前
+ * 继承的映射已经换好。 */
+void after_priv_change(hook_fargs4_t *args, void *udata)
+{
+    (void)args;
+    (void)udata;
+    if (!g_ready || g_scope_all) return;
+    if (!scope_match()) return;
+    swap_inherited_vmas();
+}
+
+/* clone 返回后：只在子进程重置模块自己的自旋锁（父进程 fork 时可能正持有） */
+void after_clone(hook_fargs4_t *args, void *udata)
+{
+    (void)udata;
+    if ((long)args->ret != 0) return;
+    pa_img_reset_after_fork();
+    pa_prop_reset_after_fork();
+}
+
 /* openat 之后：把 fd 指向的“真实属性区文件”换成缓存里的假镜像。
  * 只用于单 App 模式；整机模式直接改真实区，不需要这一步。 */
 void after_openat(hook_fargs4_t *args, void *udata)
@@ -43,6 +192,11 @@ void after_openat(hook_fargs4_t *args, void *udata)
     if (fd < 0) return;
     if (!scope_match()) return;
 
+    /* 单 App 模式：目标进程第一次进 syscall 时，把它从 zygote 继承的真实
+     * 属性区 VMA 换成假镜像（否则进程内 __system_property_get/find/read
+     * 一直读继承下来的真实页，openat 钩子根本没机会触发）。 */
+    if (!g_scope_all) swap_inherited_vmas();
+
     /* 只换「只读」打开：写打开的多半是厂商 HAL，换掉会撞 SELinux */
     flags = (int)syscall_argn(args, 2);
     if ((flags & 3) != 0) return;
@@ -55,12 +209,17 @@ void after_openat(hook_fargs4_t *args, void *udata)
     if (!base[0] || strlen(base) >= CTX_LEN) return;
     if (!strcmp(base, "properties_serial") || !strcmp(base, "property_info")) return;
 
-    nf = img_acquire(base);
+    /* 每次 open 都造一份独立的镜像文件：缓存镜像的 struct file 是共享的，
+     * f_pos 也共享；App 用 read() 读完一次后 f_pos 停在结尾，别的进程/下一次
+     * read 就会读到 EOF（FileInputStream 直接 NOTFOUND）。独立镜像还能让
+     * SELinux 认为该 tmpfs 文件属于调用者（appdomain_tmpfs），enforcing 下能 mmap。 */
+    nf = build_fresh(base);
     if (!nf) return;
-    if (p_replace_fd((unsigned int)fd, nf, 0) < 0) {   // 成功则 fd 持有引用
+    if (p_replace_fd((unsigned int)fd, nf, 0) < 0) {
         p_fput(nf);
         return;
     }
+    p_fput(nf);   /* replace_fd 内部已 get_file，装 fd 的那份引用归 fd 持有 */
 }
 
 // openat 之前：直接塞一个 fd 并跳过原调用（旧实验路径，默认关闭）

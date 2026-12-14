@@ -205,10 +205,6 @@
       <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M16 16l4 4"/></svg>
       <input id="propSearch" placeholder="搜索 key 或原值" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
     </div>
-    <div class="note" style="padding:0 2px 8px">
-      提示：ro.hardware / ro.board.platform 等硬件标识改动后，厂商 HAL（相机等）可能按错误设备初始化并反复崩溃，
-      整机模式下会卡死；非必要不要改。
-    </div>
     <div class="fchips" id="propFilters">
       <button class="on" data-f="all">全部 <i id="cAll"></i></button>
       <button data-f="mod">已修改 <i id="cMod">0</i></button>
@@ -242,7 +238,7 @@
       <div class="kvrow"><span>目标应用</span><b id="setApps">0 个</b></div>
       <div class="kvrow"><span>已改字段</span><b id="setFields">0 个</b></div>
       <div class="kvrow"><span>作用域</span><b id="setScope">仅选中 App</b></div>
-      <div class="kvrow"><span>Build 内存改写</span><b>关闭（整机走属性区改写）</b></div>
+      <div class="kvrow"><span>Build 内存改写</span><span class="sw" id="swBuildmem"></span></div>
     </div>
     <div class="section">
       <span class="tile" style="color:var(--c2);background:var(--c2b)"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18"/></svg></span>
@@ -256,13 +252,6 @@
         </span>
       </div>
       <div class="kvrow"><span>保存后自动重启已选应用</span><span class="sw" id="swRestart"></span></div>
-    </div>
-    <div class="note">
-      整机模式：直接改写真实属性区（tmpfs 共享页），所有进程包括设置、App 内部、Build.* 都会看到假值；<br>
-      重启一次让 zygote 重新初始化 Build，效果最完整。停用或切回「仅选中 App」会逐 key 还原真值。<br>
-      单 App 模式：App 是从 zygote fork 的，继承 zygote 的属性映射，内核 open 钩子只能影响它之后新起的进程；<br>
-      要按单个 App 精确伪装，需要 Zygisk/LSPosed 这类进程内 hook 方案。<br>
-      整机模式下 getprop 读到的也是假值，「原值」列显示的是当前值。
     </div>
     <div class="section">
       <span class="tile" style="color:var(--c3);background:var(--c3b)"><svg viewBox="0 0 24 24"><path d="M4 6h16v12H4z"/><path d="M4 10h16"/></svg></span>
@@ -300,10 +289,10 @@
   var N = window.Native || null;
   var PAGE = 150;
   var S = { apps: [], selected: {}, props: [], edits: {}, status: '', logs: [],
-            filter: 'all', query: '', appQuery: '', scope: 'app', limit: PAGE, autorestart: false };
+            filter: 'all', query: '', appQuery: '', scope: 'app', limit: PAGE, autorestart: false, buildmem: false };
 
-  // build.FIELD <-> 属性键（与 KPM g_bmap / daemon prop_of_field 一致）
-  var FIELD_PROP = {
+  // build.FIELD <-> 属性键：优先用 root 助手返回的 build_fields.map（动态），取不到才用内置兜底表
+  var DEFAULT_FIELD_PROP = {
     MODEL:'ro.product.model', MANUFACTURER:'ro.product.manufacturer', BRAND:'ro.product.brand',
     DEVICE:'ro.product.device', PRODUCT:'ro.product.name', BOARD:'ro.product.board',
     HARDWARE:'ro.hardware', ID:'ro.build.id', DISPLAY:'ro.build.display.id',
@@ -313,8 +302,25 @@
     'VERSION.RELEASE':'ro.build.version.release', 'VERSION.INCREMENTAL':'ro.build.version.incremental',
     'VERSION.CODENAME':'ro.build.version.codename', 'VERSION.SECURITY_PATCH':'ro.build.version.security_patch'
   };
+  var FIELD_PROP = {};
   var PROP_FIELD = {};
-  Object.keys(FIELD_PROP).forEach(function (f) { PROP_FIELD[FIELD_PROP[f]] = f; });
+  function applyFieldMap(text) {
+    var m = {}, pm = {};
+    String(text || '').split('\n').forEach(function (line) {
+      var s = line.trim();
+      if (!s || s.charAt(0) === '#') return;
+      var p = s.split(/\s+/);
+      if (p[0] === 'MAP' && p.length >= 3) {
+        if (!m[p[2]]) m[p[2]] = p[1];
+        if (!pm[p[1]]) pm[p[1]] = p[2];
+      }
+    });
+    if (!Object.keys(m).length) m = DEFAULT_FIELD_PROP;
+    FIELD_PROP = m;
+    PROP_FIELD = {};
+    Object.keys(FIELD_PROP).forEach(function (f) { PROP_FIELD[FIELD_PROP[f]] = f; });
+  }
+  applyFieldMap('');
 
   function $(id) { return document.getElementById(id); }
   function esc(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, function (c) { return ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]; }); }
@@ -372,6 +378,7 @@
       if (!/^[A-Za-z0-9_.]+$/.test(k)) return;
       if (k === 'package') { S.selected[v] = true; return; }
       if (k === 'scope') { S.scope = (v === 'all') ? 'all' : 'app'; return; }
+      if (k === 'buildmem') { S.buildmem = (v === '1'); return; }
       if (k === 'ctx' || k === 'uid' || k === 'pid' || k === 'range') return;
       S.edits[k] = v;
     });
@@ -434,7 +441,8 @@
       var list = jparse(p, []);
       if (list.length) { S.props = list; renderProps(); renderOverview(); }
     });
-    native('config').then(function (conf) { parseConf(conf); renderAll(); });
+    native('fieldmap').then(function (t) { applyFieldMap(t); return native('config'); })
+      .then(function (conf) { parseConf(conf); renderAll(); });
     refreshStatus();
   }
 
@@ -459,7 +467,8 @@
     var sel = selectedApps();
     var all = S.scope === 'all';
     $('ovTitle').textContent = all ? '整机模式' : ('已选 ' + sel.length + ' 个应用');
-    $('ovSub').textContent = all ? '直接改真实属性区：设置/App/Build 全部生效' : '只影响勾选 App 之后新起的进程';
+    $('ovSub').textContent = (all ? '直接改真实属性区' : '只影响勾选 App')
+      + ' · Build 内存改写：' + (S.buildmem ? '开' : '关');
     $('ovChips').innerHTML = all
       ? '<span class="appchip" style="border-style:dashed"><b style="background:transparent;color:var(--c2)">◎</b><span>整机 · 无需选择</span></span>'
       : (sel.slice(0, 4).map(function (a) {
@@ -481,8 +490,8 @@
     $('scopeApp').className = all ? '' : 'on';
     $('scopeAll').className = all ? 'on' : '';
     $('scopeNote').textContent = all
-      ? '整机模式：直接改写真实属性区，设置里的型号/App 内部读取都会变；重启一次后 Build.* 也一致。'
-      : '单 App 模式：只影响该 App 之后新起的进程（如 getprop 子进程）；App 自身继承 zygote 的映射管不到。';
+      ? '整机：直接改真实属性区'
+      : '单 App：进程内映射替换 + 新 open 换镜像';
   }
 
   function origOf(k) {
@@ -616,6 +625,7 @@
     $('setScopeAll').className = 'btn' + (all ? ' primary' : '');
     $('setApps').textContent = all ? '整机（全部）' : (selectedApps().length + ' 个');
     $('swRestart').className = 'sw' + (S.autorestart ? ' on' : '');
+    $('swBuildmem').className = 'sw' + (S.buildmem ? ' on' : '');
     $('setFields').textContent = editCount() + ' 个';
   }
 
@@ -653,6 +663,7 @@
   $('setScopeApp').onclick = function () { setScope('app'); };
   $('setScopeAll').onclick = function () { setScope('all'); };
   $('swRestart').onclick = function () { S.autorestart = !S.autorestart; renderSettings(); };
+  $('swBuildmem').onclick = function () { S.buildmem = !S.buildmem; renderSettings(); };
 
   $('btnSave').onclick = function () {
     var pkgs = Object.keys(S.selected);
@@ -663,7 +674,7 @@
     var btn = $('btnSave');
     if (btn.disabled) return;
     btn.disabled = true; btn.textContent = '保存中…';
-    native('save', JSON.stringify({ pkgs: pkgs, fields: fields, scope: S.scope, autorestart: S.autorestart }))
+    native('save', JSON.stringify({ pkgs: pkgs, fields: fields, scope: S.scope, autorestart: S.autorestart, buildmem: S.buildmem }))
       .then(function (r) {
         btn.disabled = false; btn.textContent = '保存并重载';
         addLog('保存 →\n' + cleanResp(r));

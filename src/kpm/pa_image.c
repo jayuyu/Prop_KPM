@@ -22,6 +22,10 @@ static void img_lock(void)
 }
 static void img_unlock(void) { __atomic_store_n(&g_img_lock, 0, __ATOMIC_RELEASE); }
 
+/* fork() 的子进程可能在父进程持有 img_lock 时诞生（多线程 App 常见）：
+ * 子进程里锁的持有线程不存在，任何属性区 open 会死锁。clone 钩子在子进程侧清锁。 */
+void pa_img_reset_after_fork(void) { __atomic_store_n(&g_img_lock, 0, __ATOMIC_RELEASE); }
+
 /* 动态属性 TTL：属性区 header 的 serial 在本机并不会随 setprop 变化（实测），
  * 所以再加一道时间兜底：缓存超过约 1 秒就重建一次。只有新进程会吃到新值 ——
  * 属性区一个进程只 mmap 一次，这是方案本身的天花板。 */
@@ -373,6 +377,12 @@ static struct file *img_ref(int idx)
     return f;
 }
 
+/* 返回已缓存槽的 file 引用（不触发构建）；给 VMA 替换用 */
+struct file *img_ref_slot(int idx)
+{
+    return img_ref(idx);
+}
+
 /* 返回带引用的镜像 */
 struct file *img_acquire(const char *ctx)
 {
@@ -445,7 +455,9 @@ int build_image(const char *ctx)
     return 0;
 }
 
-/* 按需构建：不进缓存，调用方 replace_fd 后由 fd 持有引用 */
+/* 按需构建：不进缓存，调用方 replace_fd 后由 fd 持有引用。
+ * 注意不能走 img_acquire（它内部会回退调 build_fresh，会递归爆栈）。
+ * 每 open 现造独立镜像（读真实区 + patch + 新 shmem），f_pos 互不影响。 */
 struct file *build_fresh(const char *ctx)
 {
     unsigned long sz = 0;
