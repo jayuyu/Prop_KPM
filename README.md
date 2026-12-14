@@ -1,4 +1,4 @@
-﻿# Prop_KPM
+# Prop_KPM
 
 > 用 KernelPatch 模块（KPM）在内核层做「按进程」的 Android 属性伪装：只让配置过的 App 看到假属性，其他进程完全不受影响。
 
@@ -200,23 +200,13 @@ buildmem=1                        # 可选：启用 Build.* 进程内存改写�
 
 ## 已知限制
 
-1. 只 hook 了 64 位 syscall 表，32 位进程不覆盖；
-2. `Build.*` 字段布局默认由设备上生成的 `build_layout.conf` 提供（`tools/layout` 的 app_process 小工具）；生成失败时才回退内置 Android 13 表；
-   String 布局按 Android 10+ 的 `count_=(length<<1)|flag` 处理（UTF-16 串跳过，改写时清 `hash_code_`）；
-3. 整机模式改的是真实属性区：**所有**进程都会看到假值（包括系统服务）；停用/重启会恢复；
-4. 单 App 模式在目标进程第一次进 `setresuid/prctl/openat` 钩子时换 VMA；模块重载/保存配置前已经启动的 App 需要重启一次才生效；
-5. `Build.*` 进程内存改写默认关闭（`buildmem=1` 才开）；大范围 retarget/数组改写与 App 线程并发时可能扰动应用堆，建议只在需要时开；
-6. `build.prop` 文件是另一份数据源，不在本方案范围内；
-7. 直接 `read()` 属性区的工具：每次 open 都是独立镜像，`f_pos` 互不影响；VMA 替换给继承映射用的是共享模板镜像，Android 自己读属性走 mmap 不受影响；
-8. 整机模式下 `getprop` 读到的也是假值（真实值只存在内核的 key 备份里），控制台的「原值」会显示当前值；
-9. 整机改写在开机时做一次：之后被系统重新 set 的非 `ro.*` 属性（实测 `gsm.version.baseband`）会回到真值；
-   需要时在控制台再点一次「保存并重载」即可重新覆盖；
-10. **不要改 `ro.hardware` / `ro.board.platform` 这类硬件标识**。实测把 `ro.hardware` 改成 `qcom` 后，
-    Pixel 相机 HAL 每次启动都 abort（`OrioleDeviceContext does not support current device qcom`），
-    整机模式下会反复崩溃、把系统拖到卡死/触摸无响应。模块只告警不阻止，删掉这一行即可恢复；
-    已经卡死时：`touch /data/adb/kp-next/disable` 后重启，或 `kpatch kpm ctl0 kpm-proparea disable` 立即还原；
-11. `Build.VERSION.SDK_INT` 等 int/bool/long 字段现在也会被 `buildmem` 改写（按布局清单偏移）；
-    把 `SDK_INT` 改得比系统真实值高可能让 App 按更高 API 调不存在的方法（实测 Android 13 上设 34 会让 WebView `NoSuchMethodError`），这种值请谨慎设。
+- 只覆盖 64 位进程（未 hook 32 位 syscall 表）。
+- 单 App 模式：目标 App 需重启才生效（保存/重载前已启动的进程不会自动刷新）。
+- `buildmem` 默认关闭（`buildmem=1` 才改 Build 静态字段），大范围改写与 App 并发时可能扰动应用堆。
+- 整机模式影响所有进程（含系统服务），停用/重启即还原；开机只覆盖一次，被系统重设的非 `ro.*` 属性需回控制台再点一次「保存并重载」。
+- 不要改 `ro.hardware` / `ro.board.platform` 等硬件标识（可能让相机 HAL 反复崩溃、系统卡死）；已卡死时 `touch /data/adb/kp-next/disable` 后重启，或 `kpatch kpm ctl0 kpm-proparea disable` 立即还原。
+- `Build.VERSION.SDK_INT` 等 int/bool/long 字段也会被改写，调得比真实值高可能让 App/WebView 调不存在的方法（Android 13 设 34 会崩），谨慎设置。
+- 字段布局由设备生成的 `build_layout.conf` 提供（失败才回退 Android 13 表）；String 布局按 Android 10+ 规则；`build.prop` 不在范围内。
 
 ## 致谢
 
