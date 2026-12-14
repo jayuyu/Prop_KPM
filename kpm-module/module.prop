@@ -1,0 +1,6 @@
+id=prop_kpm
+name=Prop KPM 改机模块
+version=v0.6.8
+versionCode=608
+author=jayuyu
+description=内核级按进程属性伪装：整机模式开机改写真实属性区，单 App 模式 open 换镜像。模块自带 root 助手与控制台 APK（复制到 Download，点一下安装）。

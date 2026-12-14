@@ -18,7 +18,10 @@ proptest.c
 _seccomp_probe/
 dump/
 profiles/
-tools/
+tools/*
+!tools/layout/
+tools/layout/out/
+tools/layout/build_layout.dex
 module/
 
 # 系统/编辑器

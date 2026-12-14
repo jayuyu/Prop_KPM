@@ -22,9 +22,23 @@ static long ctl0(const char *args, char *__user out_msg, int outlen)
     if (!strcmp(args, "reload")) {
         int hr = install_hooks();   /* 配置坏掉时 init 可能早退，这里兜底重装 */
         free_images();
+        build_reset();
         load_conf();
-        g_ready = (hr == 0 && g_nuids > 0 && g_nctx > 0 && g_nkeys > 0);
-        pr_info("proparea: reloaded ready=%d hooks=%d\n", (int)g_ready, (int)g_hooks);
+        /* ctx 只是预构建快路径，没写 ctx 也能按需现造；整机模式不需要 package/uid。
+         * 以前这里要求 g_nuids>0 && g_nctx>0，导致「清空勾选 + 整机」或
+         * 「不写 ctx」保存后模块直接 ready=0（看起来像没生效）。 */
+        g_ready = (hr == 0 && g_nkeys > 0 && (g_scope_all || g_nuids > 0));
+        if (g_ready) {
+            if (g_scope_all) {
+                int n = patch_real_areas();
+                pr_info("proparea: patch_real_areas -> %d area(s)\n", n);
+            } else {
+                restore_real_areas();
+            }
+        }
+        pr_info("proparea: reloaded ready=%d hooks=%d scope=%s uids=%d ctx=%d keys=%d\n",
+                (int)g_ready, (int)g_hooks, g_scope_all ? "all" : "app",
+                g_nuids, g_nctx, g_nkeys);
         return 0;
     }
 
@@ -115,6 +129,10 @@ static long ctl0(const char *args, char *__user out_msg, int outlen)
         int i, ok = 0;
         void *pidp;
         struct task_struct *t;
+        if (!g_buildmem) {
+            pr_info("proparea: sync skipped (buildmem=0, 属性层不受影响)\n");
+            return 0;
+        }
         if (g_scan_pid <= 0) return -1;
         pidp = p_find_get_pid(g_scan_pid);
         if (!pidp) return -1;
@@ -140,6 +158,10 @@ static long ctl0(const char *args, char *__user out_msg, int outlen)
         unsigned long total = 0;
         void *pidp;
         struct task_struct *t;
+        if (!g_buildmem) {
+            pr_info("proparea: build patch disabled (buildmem=0)\n");
+            return 0;
+        }
         if (g_scan_pid <= 0 || g_nranges <= 0) return -1;
         pidp = p_find_get_pid(g_scan_pid);
         if (!pidp) return -1;
@@ -156,13 +178,120 @@ static long ctl0(const char *args, char *__user out_msg, int outlen)
 
     if (!strcmp(args, "disable")) {
         g_ready = false;
+        restore_real_areas();
         pr_info("proparea: disabled (hooks stay, pass-through)\n");
         return 0;
     }
 
+    if (!strcmp(args, "slots")) {
+        void *pidp;
+        struct task_struct *t;
+        unsigned long base, a;
+        char s[80];
+        int off;
+        if (g_scan_pid <= 0) return -1;
+        pidp = p_find_get_pid(g_scan_pid);
+        if (!pidp) return -1;
+        t = p_get_pid_task(pidp, 0);
+        if (!t) return -1;
+        if (!build_anchor(t) || !g_slot_base) {
+            pr_err("proparea: slots no anchor pid=%d\n", g_scan_pid);
+            p_put_task_struct(t);
+            return -1;
+        }
+        base = g_slot_base;
+        pr_info("proparea: slots base=%lx pid=%d\n", base, g_scan_pid);
+        for (off = -0x100; off <= 0x100; off += 4) {
+            unsigned int w;
+            a = base + off;
+            w = rd32(t, a);
+            if (w == 0) {
+                pr_info("proparea: slot %+d @%lx = 0\n", off, a);
+            } else if (read_str_obj(t, (unsigned long)w, s, sizeof(s)) == 0) {
+                pr_info("proparea: slot %+d @%lx -> %x \"%s\"\n", off, a, w, s);
+            } else {
+                pr_info("proparea: slot %+d @%lx = %x\n", off, a, w);
+            }
+        }
+        p_put_task_struct(t);
+        return 0;
+    }
+
+    if (!strcmp(args, "vslots")) {
+        void *pidp;
+        struct task_struct *t;
+        unsigned long base, a;
+        char s[80];
+        int off;
+        if (g_scan_pid <= 0) return -1;
+        pidp = p_find_get_pid(g_scan_pid);
+        if (!pidp) return -1;
+        t = p_get_pid_task(pidp, 0);
+        if (!t) return -1;
+        if (!build_anchor(t) || !g_slot_ver) {
+            pr_err("proparea: vslots no anchor pid=%d\n", g_scan_pid);
+            p_put_task_struct(t);
+            return -1;
+        }
+        base = g_slot_ver;
+        pr_info("proparea: vslots base=%lx pid=%d\n", base, g_scan_pid);
+        for (off = -0x40; off <= 0x40; off += 4) {
+            unsigned int w;
+            a = base + off;
+            w = rd32(t, a);
+            if (w == 0)
+                pr_info("proparea: vslot %+d @%lx = 0\n", off, a);
+            else if (read_str_obj(t, (unsigned long)w, s, sizeof(s)) == 0)
+                pr_info("proparea: vslot %+d @%lx -> %x \"%s\"\n", off, a, w, s);
+            else
+                pr_info("proparea: vslot %+d @%lx = %x\n", off, a, w);
+        }
+        p_put_task_struct(t);
+        return 0;
+    }
+
+    if (!strcmp(args, "arrs")) {
+        void *pidp;
+        struct task_struct *t;
+        unsigned long base, slot;
+        int idxs[3] = {20, 21, 22};
+        int i, k;
+        if (g_scan_pid <= 0) return -1;
+        pidp = p_find_get_pid(g_scan_pid);
+        if (!pidp) return -1;
+        t = p_get_pid_task(pidp, 0);
+        if (!t) return -1;
+        if (!build_anchor(t) || !g_slot_base) {
+            pr_err("proparea: arrs no anchor\n");
+            p_put_task_struct(t);
+            return -1;
+        }
+        base = g_slot_base;
+        for (i = 0; i < 3; i++) {
+            unsigned int arr;
+            char s[64];
+            slot = base + (unsigned long)((long)(idxs[i] - 12) * 4L);
+            arr = rd32(t, slot);
+            pr_info("proparea: arr idx=%d slot=%lx arr=%x words: %x %x %x %x %x %x %x %x\n",
+                    idxs[i], slot, arr, rd32(t, arr), rd32(t, arr + 4), rd32(t, arr + 8),
+                    rd32(t, arr + 12), rd32(t, arr + 16), rd32(t, arr + 20),
+                    rd32(t, arr + 24), rd32(t, arr + 28));
+            for (k = 0; k < 4; k++) {
+                unsigned int e = rd32(t, arr + 12 + (unsigned long)k * 4);
+                if (e && read_str_obj(t, (unsigned long)e, s, sizeof(s)) == 0)
+                    pr_info("proparea: arr[%d] e=%x \"%s\"\n", k, e, s);
+                else
+                    pr_info("proparea: arr[%d] e=%x\n", k, e);
+            }
+        }
+        p_put_task_struct(t);
+        return 0;
+    }
+
     if (!strcmp(args, "status")) {
-        pr_info("proparea: ready=%d hooks=%d uids=%d keys=%d ctx=%d\n",
-                (int)g_ready, (int)g_hooks, g_nuids, g_nkeys, g_nctx);
+        pr_info("proparea: ready=%d hooks=%d scope=%s uids=%d keys=%d ctx=%d\n",
+                (int)g_ready, (int)g_hooks, g_scope_all ? "all" : "app",
+                g_nuids, g_nkeys, g_nctx);
         return 0;
     }
 
@@ -187,12 +316,23 @@ static int install_hooks(void)
 #endif
     if (e1) { pr_err("proparea: hook openat failed %d\n", (int)e1); return -1; }
 
+    /* 更早的触发点：进程切 uid / 改 comm 时就把继承的属性区 VMA 换掉 */
+    {
+        hook_err_t e3 = hook_syscalln(__NR_setresuid, 3, 0, after_priv_change, 0);
+        hook_err_t e5 = hook_syscalln(__NR_setuid, 1, 0, after_priv_change, 0);
+        hook_err_t e6 = hook_syscalln(__NR_prctl, 5, 0, after_priv_change, 0);
+        hook_err_t e7 = hook_syscalln(__NR_clone, 5, 0, after_clone, 0);
+        pr_info("proparea: hooks priv setresuid=%d setuid=%d prctl=%d clone=%d\n",
+                (int)e3, (int)e5, (int)e6, (int)e7);
+    }
+
     g_d_path = (void *)k_lookup("d_path");
     if (g_d_path) {
         e4 = hook(g_d_path, (void *)my_d_path, (void **)&orig_d_path);
         pr_info("proparea: hook d_path=%d\n", (int)e4);
     }
-    pr_info("proparea: hooks openat=%d readlinkat=%d\n", (int)e1, (int)e2);
+    pr_info("proparea: hooks openat=%d readlinkat=%d d_path=%d\n",
+            (int)e1, (int)e2, (int)e4);
     g_hooks = true;
     return 0;
 }
@@ -224,16 +364,31 @@ static long proparea_init(const char *args, const char *event, void *reserved)
     RESOLVE(p_put_task_struct, "put_task_struct");
     RESOLVE(p_vm_mmap, "vm_mmap");
     RESOLVE(p_find_vma, "find_vma");
+    RESOLVE(p_down_read, "down_read");
+    RESOLVE(p_up_read, "up_read");
+    RESOLVE(p_down_write, "down_write");
+    RESOLVE(p_up_write, "up_write");
+    RESOLVE(p_do_mmap, "do_mmap");
+
+    /* 可选：优先 ktime_get_ns，其次 jiffies（本机 5.10 只有后者）；都没有就只靠 serial */
+    p_ktime_get_ns = (void *)k_lookup("ktime_get_ns");
+    p_jiffies = (unsigned long *)k_lookup("jiffies");
+    pr_info("proparea: clock ktime_ns=%lx jiffies=%lx\n",
+            (unsigned long)p_ktime_get_ns, (unsigned long)p_jiffies);
 
     if (install_hooks() != 0) return 0;
 
     load_conf();
-    g_ready = (g_nuids > 0 && g_nctx > 0 && g_nkeys > 0);
+    g_ready = (g_nkeys > 0 && (g_scope_all || g_nuids > 0));
+    if (g_ready && g_scope_all) {
+        int n = patch_real_areas();
+        pr_info("proparea: init patch_real_areas -> %d area(s)\n", n);
+    }
     if (!g_ready)
-        pr_err("proparea: config incomplete (uids=%d ctx=%d keys=%d), hooks ready but idle\n",
-               g_nuids, g_nctx, g_nkeys);
-    pr_info("proparea: ready=%d uids=%d ctx=%d keys=%d\n",
-            (int)g_ready, g_nuids, g_nctx, g_nkeys);
+        pr_err("proparea: config incomplete (scope=%s uids=%d ctx=%d keys=%d), hooks ready but idle\n",
+               g_scope_all ? "all" : "app", g_nuids, g_nctx, g_nkeys);
+    pr_info("proparea: ready=%d scope=%s uids=%d ctx=%d keys=%d\n",
+            (int)g_ready, g_scope_all ? "all" : "app", g_nuids, g_nctx, g_nkeys);
     return 0;
 }
 
@@ -245,6 +400,11 @@ static long proparea_exit(void *reserved)
 #if USE_REPLACE_FD
     unhook_syscalln(__NR_openat, 0, after_openat);
     unhook_syscalln(__NR_readlinkat, before_readlinkat, 0);
+    unhook_syscalln(__NR_setresuid, 0, after_priv_change);
+    unhook_syscalln(__NR_setuid, 0, after_priv_change);
+    unhook_syscalln(__NR_prctl, 0, after_priv_change);
+    unhook_syscalln(__NR_clone, 0, after_clone);
+    restore_real_areas();
 #else
     unhook_syscalln(__NR_openat, before_openat, 0);
 #endif
@@ -256,7 +416,7 @@ static long proparea_exit(void *reserved)
 }
 
 KPM_NAME("kpm-proparea");
-KPM_VERSION("0.5.1");
+KPM_VERSION("0.6.0");
 KPM_LICENSE("GPL v2");
 KPM_AUTHOR("you");
 KPM_DESCRIPTION("per-package system property area virtualization");
