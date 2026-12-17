@@ -179,6 +179,19 @@ int find_img(const char *ctx)
     return -1;
 }
 
+/* 配置里所有 ctx 的假镜像是否都已就绪（避免在 reload 清空缓存的窗口里做 VMA 替换） */
+int img_all_config_ready(void)
+{
+    int i, ok = 1;
+    if (g_nctxnames <= 0) return 0;
+    img_lock();
+    for (i = 0; i < g_nctxnames && i < MAX_CTX; i++) {
+        if (find_img(g_ctxs[i]) < 0) { ok = 0; break; }
+    }
+    img_unlock();
+    return ok;
+}
+
 int match_ctx(const char *path)
 {
     const char *base;

@@ -35,32 +35,81 @@ static bool scope_match(void)
  * vm_mmap(MAP_FIXED) 换成缓存里的假镜像；之后进程内的 __system_property_get /
  * __system_property_find / __system_property_read / read_callback 全部读到假值。
  * Build.* 静态字段另由 buildmem 的字符串 patch 处理。 */
-struct swap_mark { void *mm; };
-static struct swap_mark g_swapped_mm[64];
-static volatile int g_swap_count;
+/* 每个已替换过的进程记一条：mm 指针 + 第一条被替换 VMA 的起始地址 + 假镜像 inode。
+ * mm 指针会被内核复用（旧进程退出后新进程可能拿到同一地址），所以判定“已换过”
+ * 时不能只比 mm，还要校验该地址上的 VMA 现在确实指向我们的假镜像 inode。 */
+struct swap_rec { void *mm; unsigned long start; unsigned long ino; };
+static struct swap_rec g_swaps[64];
+static volatile int g_nswaps;
 static volatile int g_swap_lock;
+static volatile int g_rec_lock;
 
-void pa_prop_reset_after_fork(void) { __atomic_store_n(&g_swap_lock, 0, __ATOMIC_RELEASE); }
-
-static int swap_seen(void *mm)
+void pa_prop_reset_after_fork(void)
 {
-    int i, n = __atomic_load_n(&g_swap_count, __ATOMIC_ACQUIRE);
-    if (n > 64) n = 64;
-    for (i = 0; i < n; i++)
-        if (g_swapped_mm[i].mm == mm) return 1;
-    return 0;
+    __atomic_store_n(&g_swap_lock, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_rec_lock, 0, __ATOMIC_RELEASE);
 }
 
-static void swap_record(void *mm)
+static void rec_lock(void) { while (__atomic_exchange_n(&g_rec_lock, 1, __ATOMIC_ACQUIRE)) { } }
+static void rec_unlock(void) { __atomic_store_n(&g_rec_lock, 0, __ATOMIC_RELEASE); }
+
+static void swap_rec_add(void *mm, unsigned long start, unsigned long ino)
 {
-    int n = __atomic_load_n(&g_swap_count, __ATOMIC_RELAXED);
-    if (n < 64) {
-        g_swapped_mm[n].mm = mm;
-        __atomic_store_n(&g_swap_count, n + 1, __ATOMIC_RELEASE);
-    } else {
-        memmove(&g_swapped_mm[0], &g_swapped_mm[1], sizeof(g_swapped_mm[0]) * 63);
-        g_swapped_mm[63].mm = mm;
+    int i, n;
+    if (!mm || !start) return;
+    rec_lock();
+    n = g_nswaps;
+    if (n > 64) n = 64;
+    for (i = 0; i < n; i++) if (g_swaps[i].mm == mm) break;
+    if (i == n) {
+        if (n < 64) { i = n; g_nswaps = n + 1; }
+        else {
+            memmove(&g_swaps[0], &g_swaps[1], sizeof(g_swaps[0]) * 63);
+            i = 63;
+        }
     }
+    g_swaps[i].mm = mm;
+    g_swaps[i].start = start;
+    g_swaps[i].ino = ino;
+    rec_unlock();
+}
+
+/* 这个 mm 之前是否已经换好、且现在仍然有效 */
+static int swap_rec_valid(void *mm)
+{
+    void *rmm = 0;
+    unsigned long rstart = 0, rino = 0;
+    int i, n, ok = 0;
+    if (!mm) return 0;
+    rec_lock();
+    n = g_nswaps;
+    if (n > 64) n = 64;
+    for (i = 0; i < n; i++) {
+        if (g_swaps[i].mm == mm) {
+            rmm = g_swaps[i].mm;
+            rstart = g_swaps[i].start;
+            rino = g_swaps[i].ino;
+            break;
+        }
+    }
+    rec_unlock();
+    if (!rmm || !rstart || !p_find_vma || !p_down_read) return 0;
+    {
+        struct vm_area_struct *vma;
+        struct file *f;
+        struct inode *ino;
+        p_down_read((char *)rmm + OFF_MM_MMAP_LOCK);
+        vma = p_find_vma((struct mm_struct *)rmm, rstart);
+        if (vma && vma_start(vma) == rstart) {
+            f = vma_file(vma);
+            if (f) {
+                ino = file_inode_(f);
+                if (ino && (unsigned long)ino == rino) ok = 1;
+            }
+        }
+        p_up_read((char *)rmm + OFF_MM_MMAP_LOCK);
+    }
+    return ok;
 }
 
 static unsigned long hex_ul(const char *s, const char **end)
@@ -72,7 +121,8 @@ static unsigned long hex_ul(const char *s, const char **end)
     return v;
 }
 
-static int swap_one_range(void *mm, unsigned long start, unsigned long end, int idx)
+static int swap_one_range(void *mm, unsigned long start, unsigned long end, int idx,
+                          unsigned long *ino_out)
 {
     struct file *img;
     unsigned long len = end - start;
@@ -81,19 +131,23 @@ static int swap_one_range(void *mm, unsigned long start, unsigned long end, int 
     if (len == 0 || len > g_imgs[idx].size) return 0;
     img = img_ref_slot(idx);
     if (!img) return 0;
-    /* 直接调 do_mmap（已在 vm_mmap_pgoff 里做过 security_mmap_file）会跳过
-     * SELinux 的 file:map 检查：我们的假镜像在 tmpfs 上，enforcing 下
-     * untrusted_app 映射 tmpfs 文件会被拒（EACCES）。caller 已按当前 mm 加写锁。 */
+    /* 直接调 do_mmap 绕过 vm_mmap_pgoff 里的 security_mmap_file：假镜像在 tmpfs 上，
+     * enforcing 下 untrusted_app 直接 map 会被拒（EACCES）。这里已持当前 mm 写锁。 */
     uf.next = &uf; uf.prev = &uf;
     p_down_write((char *)mm + OFF_MM_MMAP_LOCK);
     ret = p_do_mmap(img, start, len, K_PROT_READ, K_MAP_SHARED | K_MAP_FIXED,
                     0, &populate, &uf);
     p_up_write((char *)mm + OFF_MM_MMAP_LOCK);
-    p_fput(img);
     if ((long)ret < 0 && (long)ret > -4096) {
+        p_fput(img);
         pr_err("proparea: swap do_mmap @%lx len=%lu failed %ld\n", start, len, (long)ret);
         return 0;
     }
+    if (ino_out) {
+        struct inode *ino = file_inode_(img);
+        if (ino) *ino_out = (unsigned long)ino;
+    }
+    p_fput(img);
     pr_info("proparea: swapped vma @%lx-%lx ctx=%s\n", start, end, g_imgs[idx].ctx);
     return 1;
 }
@@ -119,12 +173,16 @@ static void swap_inherited_vmas(void)
     void *mm = task_mm(current);
     struct vm_area_struct *vma;
     struct { unsigned long start, end; int idx; } hits[64];
-    int n = 0, i, ok = 0;
-    unsigned long addr = 0;
+    int n = 0, i, ok = 0, left = 0, done = 0;
+    unsigned long addr = 0, first_ino = 0;
 
     if (!mm || !p_find_vma || !p_do_mmap || !p_down_read || !p_up_read) return;
-    if (swap_seen(mm)) return;
+    if (swap_rec_valid(mm)) return;
     if (__atomic_exchange_n(&g_swap_lock, 1, __ATOMIC_ACQ_REL)) return;
+    /* 等锁期间另一个线程可能已经换好了 */
+    if (swap_rec_valid(mm)) { __atomic_store_n(&g_swap_lock, 0, __ATOMIC_RELEASE); return; }
+    /* reload 清空缓存窗口：镜像还不齐，什么都不记，等下一次钩子重试 */
+    if (!img_all_config_ready()) { __atomic_store_n(&g_swap_lock, 0, __ATOMIC_RELEASE); return; }
 
     p_down_read((char *)mm + OFF_MM_MMAP_LOCK);
     while (n < 64) {
@@ -143,13 +201,30 @@ static void swap_inherited_vmas(void)
     p_up_read((char *)mm + OFF_MM_MMAP_LOCK);
 
     for (i = 0; i < n; i++)
-        ok += swap_one_range(mm, hits[i].start, hits[i].end, hits[i].idx);
-    /* 只有真的换成功才记入已处理表；失败（例如此时还在 zygote SELinux 域，
-     * security_mmap_file 返回 -EACCES）留给后面的 prctl/openat 钩子重试。 */
-    if (ok > 0) swap_record(mm);
+        ok += swap_one_range(mm, hits[i].start, hits[i].end, hits[i].idx,
+                             i == 0 ? &first_ino : 0);
+
+    if (n > 0 && ok == n) {
+        /* 复查：不能因为 reload 在扫描中途清缓存而漏掉真实 VMA */
+        addr = 0;
+        p_down_read((char *)mm + OFF_MM_MMAP_LOCK);
+        while (left < 64) {
+            vma = p_find_vma((struct mm_struct *)mm, addr);
+            if (!vma) break;
+            addr = vma_end(vma);
+            if (addr == 0) break;
+            if (match_vma_inode(vma) >= 0) left++;
+        }
+        p_up_read((char *)mm + OFF_MM_MMAP_LOCK);
+        if (left == 0 && img_all_config_ready()) {
+            swap_rec_add(mm, hits[0].start, first_ino);
+            done = 1;
+        }
+    }
     __atomic_store_n(&g_swap_lock, 0, __ATOMIC_RELEASE);
     if (n > 0)
-        pr_info("proparea: vma swap uid=%u hits=%d ok=%d\n", current_uid(), n, ok);
+        pr_info("proparea: vma swap uid=%u hits=%d ok=%d left=%d%s\n",
+                current_uid(), n, ok, left, done ? " done" : " retry");
 }
 
 /* 早期触发点：App 进程从 zygote fork 出来后，在真正跑到业务代码之前一定会
@@ -222,21 +297,13 @@ void after_openat(hook_fargs4_t *args, void *udata)
     p_fput(nf);   /* replace_fd 内部已 get_file，装 fd 的那份引用归 fd 持有 */
 }
 
-// openat 之前：直接塞一个 fd 并跳过原调用（旧实验路径，默认关闭）
+/* openat 之前：不做任何注入/放行。
+ * 保持 SELinux 的正常判定：正常 App 打不开的属性上下文就不去动它，
+ * 避免一个本该被拒绝的访问突然成功而被检测。 */
 void before_openat(hook_fargs4_t *args, void *udata)
 {
-    const char __user *fn;
-    char path[192];
-
+    (void)args;
     (void)udata;
-    if (!g_ready || !ENABLE_FD_INJECT) return;
-
-    fn = (const char __user *)syscall_argn(args, 1);
-    if (compat_strncpy_from_user(path, fn, sizeof(path)) <= 0) return;
-    path[sizeof(path) - 1] = 0;
-    if (!scope_match()) return;
-    if (strncmp(path, PROP_DIR, sizeof(PROP_DIR) - 1) != 0) return;
-    pr_info("proparea: hit %s uid=%u (inject off)\n", path, current_uid());
 }
 
 // readlinkat("/proc/self/fd/N")：把假 inode 的路径还原成正常属性区路径
