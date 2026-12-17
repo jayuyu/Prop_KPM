@@ -238,6 +238,7 @@ while true; do
                     if [ -f "$CONF_DIR/disable" ]; then
                         echo "disabled by flag: $CONF_DIR/disable"
                     elif [ -f "$CACHE/prop_area.conf" ]; then
+                        old_pkgs=$(pkg_list)
                         if conf_ok "$CACHE/prop_area.conf"; then
                             cp "$CACHE/prop_area.conf" "$CONF"
                             chmod 644 "$CONF"
@@ -249,6 +250,15 @@ while true; do
                             cp "$CONF" "$CONF.bak" 2>/dev/null
                             chmod 644 "$CONF.bak" 2>/dev/null
                             kpm_reload
+                            new_pkgs=$(pkg_list)
+                            # 取消勾选的 App：强停旧进程，别让它继续用旧快照映射/Build 内存补丁
+                            echo "$old_pkgs" | while IFS= read -r op; do
+                                [ -z "$op" ] && continue
+                                if echo "$new_pkgs" | grep -qx "$op"; then continue; fi
+                                am force-stop "$op" 2>/dev/null
+                                rm -f "$CONF_DIR/$op.pid" 2>/dev/null
+                                echo "unselected target stopped: $op"
+                            done
                             risk=$(grep -E '^ro\.(hardware|board\.platform|boot\.hardware)=' "$CONF" 2>/dev/null | cut -d= -f1 | tr '\n' ' ')
                             if [ -n "$risk" ]; then
                                 echo "⚠ 风险字段：$risk"

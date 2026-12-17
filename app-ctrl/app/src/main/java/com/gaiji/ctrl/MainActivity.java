@@ -240,7 +240,6 @@ public class MainActivity extends Activity {
                 JSONArray pkgs = new JSONArray(pkgsJson);
                 JSONObject fields = new JSONObject(fieldsJson);
                 boolean global = "all".equals(scope);
-                if (!global && pkgs.length() == 0) return "！没有勾选任何应用";
                 if (pkgs.length() > MAX_PKGS)
                     return "！最多 " + MAX_PKGS + " 个应用（当前 " + pkgs.length() + " 个）";
                 if (fields.length() == 0) return "！没有修改任何字段";

@@ -401,8 +401,9 @@
       var bk = 'build.' + f;
       if (!S.edits[bk]) { S.edits[bk] = S.edits[k]; if (!have[bk]) S.props.push({ k: bk, v: '' }); }
     });
-    // 整机模式的配置不带 package 列表时，用上次的选择兜底，切回单 App 不用重新勾
-    if (!Object.keys(S.selected).length) {
+    // 只有整机模式的配置可能不带 package 列表，此时用上次选择兜底；
+    // 单 App 模式没有 package 就是「没有选中任何 App」，不能自动恢复旧选择
+    if (S.scope === 'all' && !Object.keys(S.selected).length) {
       loadSel().forEach(function (p) { S.selected[p] = true; });
     }
   }
@@ -669,7 +670,7 @@
     var pkgs = Object.keys(S.selected);
     var fields = {};
     Object.keys(S.edits).forEach(function (k) { if (S.edits[k]) fields[k] = S.edits[k]; });
-    if (S.scope !== 'all' && !pkgs.length) { addLog('！没有勾选任何应用'); go('apps'); return; }
+    // 单 App 模式允许不勾选任何 App：保存后模块 ready=0，表示不再伪装任何 App
     if (!Object.keys(fields).length) { addLog('！没有修改任何字段'); go('fields'); return; }
     var btn = $('btnSave');
     if (btn.disabled) return;
