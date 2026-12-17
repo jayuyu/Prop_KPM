@@ -243,6 +243,7 @@ void load_conf(void);
 // ---- pa_image.c ----
 int patch_key(void *area, unsigned long sz, const char *key, const char *val);
 int build_image(const char *ctx);
+int img_all_config_ready(void);
 int read_key_real(const char *key, char *out, int outlen);
 int match_ctx(const char *path);
 
