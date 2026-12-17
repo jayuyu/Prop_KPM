@@ -48,7 +48,7 @@ public class MainActivity extends Activity {
 
     private static final String TAG = "GaijiCtrl";
     private static final int MAX_PKGS = 64;      // 与内核 MAX_PKGS/MAX_UIDS 对齐（128 上限，留余量）
-    private static final int MAX_KEY_LEN = 31;   // Android 属性名上限
+    private static final int MAX_KEY_LEN = 91;   // KPM 属性键表上限（KEY_LEN 92，含终止符）
     private static final int MAX_VAL_LEN = 91;   // Android 属性值上限
     private static final String[] CTXS = {
             "u:object_r:build_prop:s0",
