@@ -129,7 +129,7 @@ cd app-ctrl
 
 前提：设备已 root（KernelSU / APatch）并装好 KernelPatch，`kpatch` 可用。
 
-1. **装模块**：从 [Releases](https://github.com/jayuyu/Prop_KPM/releases/latest) 下载 `PropKPM-ksu-v0.6.8.zip`，
+1. **装模块**：从 [Releases](https://github.com/jayuyu/Prop_KPM/releases/latest) 下载 `PropKPM-ksu-v0.6.9.zip`，
    KernelSU → 模块 → 从本地安装 → 重启。
    模块自带内核模块、root 助手和控制台 APK；开机脚本自动加载 KPM、启动助手，
    并把 APK 复制到 `/sdcard/Download/GaijiCtrl.apk`（另存一份 `/data/local/tmp/gaiji.apk`）。
