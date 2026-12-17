@@ -223,7 +223,7 @@ fi
 # 能执行到这里说明系统已经起来，清零启动计数（配合 post-fs-data 的 bootloop 保护）
 echo 0 > "$CONF_DIR/boot_cnt" 2>/dev/null
 
-last_watch=0
+tick=0
 while true; do
     if [ -f "$CACHE/req" ]; then
         if ! mv "$CACHE/req" "$CACHE/req.busy" 2>/dev/null; then
@@ -336,9 +336,7 @@ while true; do
                     ;;
                 status)
                     echo "scope=$(scope_of)"
-                    "$KP" hello
                     "$KP" kpm list
-                    "$KP" kpm num
                     "$KP" kpm ctl0 kpm-proparea status >/dev/null 2>&1
                     dmesg | grep "proparea: ready=" | tail -1
                     ;;
@@ -367,8 +365,12 @@ while true; do
                     echo "unknown cmd: $cmd"
                     ;;
             esac
-            echo "--- dmesg ---"
-            dmesg | grep proparea | tail -6
+            case "$cmd" in
+                reload|sync|load|unload|kpm-unload)
+                    echo "--- dmesg ---"
+                    dmesg | grep proparea | tail -6
+                    ;;
+            esac
         } > "$CACHE/resp.tmp" 2>&1
         mv "$CACHE/resp.tmp" "$CACHE/resp"
         chmod 644 "$CACHE/resp" 2>/dev/null
@@ -377,15 +379,13 @@ while true; do
         continue
     fi
 
-    now=$(date +%s)
-    if [ $((now - last_watch)) -ge 5 ]; then
-        last_watch=$now
+    tick=$((tick + 1))
+    if [ $((tick % 20)) -eq 0 ]; then
         watch_targets
     fi
 
     # 把模块自带的控制台 APK 放到 Download（开机后 FUSE 就绪才能写）
-    if [ $apk_copied -eq 0 ] && [ $((now - last_apk)) -ge 20 ]; then
-        last_apk=$now
+    if [ $apk_copied -eq 0 ] && [ $((tick % 100)) -eq 0 ]; then
         if [ -f /data/local/tmp/gaiji.apk ]; then
             if cp -f /data/local/tmp/gaiji.apk /sdcard/Download/GaijiCtrl.apk 2>/dev/null; then
                 chmod 644 /sdcard/Download/GaijiCtrl.apk 2>/dev/null
@@ -394,5 +394,5 @@ while true; do
             fi
         fi
     fi
-    sleep 1
+    sleep 0.2
 done

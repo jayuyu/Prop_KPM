@@ -289,7 +289,7 @@
   var N = window.Native || null;
   var PAGE = 150;
   var S = { apps: [], selected: {}, props: [], edits: {}, status: '', logs: [],
-            filter: 'all', query: '', appQuery: '', scope: 'app', limit: PAGE, autorestart: false, buildmem: false };
+            filter: 'all', query: '', queryLower: '', appQuery: '', scope: 'app', limit: PAGE, autorestart: false, buildmem: false };
 
   // build.FIELD <-> 属性键：优先用 root 助手返回的 build_fields.map（动态），取不到才用内置兜底表
   var DEFAULT_FIELD_PROP = {
@@ -500,41 +500,36 @@
     return '—';
   }
 
-  function renderApps() {
+  function applyAppFilter() {
     var q = S.appQuery.toLowerCase();
-    var list = S.apps.filter(function (a) {
-      return !q || (a.label || '').toLowerCase().indexOf(q) >= 0 || a.pkg.toLowerCase().indexOf(q) >= 0;
+    $('appList').querySelectorAll('.approw').forEach(function (r) {
+      var hit = !q || (r.dataset.q || '').indexOf(q) >= 0;
+      r.style.display = hit ? '' : 'none';
     });
+  }
+
+  function renderApps() {
     var all = S.scope === 'all';
     $('appBanner').style.display = all ? '' : 'none';
-    var html = list.map(function (a) {
-      return '<div class="approw' + (S.selected[a.pkg] ? ' on' : '') + '" data-pkg="' + esc(a.pkg) + '">'
-        + iconOfRow(a)
-        + '<div class="m"><b>' + esc(a.label) + '</b><span>' + esc(a.pkg) + '</span></div>'
-        + '<button class="rst" data-rst="' + esc(a.pkg) + '">⟳</button>'
-        + '<span class="check"><svg viewBox="0 0 24 24"><path d="M5 12l4 4 10-10"/></svg></span></div>';
-    }).join('');
-    $('appList').innerHTML = html || '<div class="empty">没有匹配的应用</div>';
-    $('selCount').textContent = selectedApps().length;
+    var sig = S.apps.length + ':' + S.apps.map(function (a) { return a.pkg; }).join('|');
+    if (renderApps._sig !== sig) {
+      renderApps._sig = sig;
+      var html = S.apps.map(function (a) {
+        var q = ((a.label || '') + ' ' + a.pkg).toLowerCase();
+        return '<div class="approw' + (S.selected[a.pkg] ? ' on' : '') + '" data-pkg="' + esc(a.pkg)
+          + '" data-q="' + esc(q) + '">'
+          + iconOfRow(a)
+          + '<div class="m"><b>' + esc(a.label) + '</b><span>' + esc(a.pkg) + '</span></div>'
+          + '<button class="rst" data-rst="' + esc(a.pkg) + '">⟳</button>'
+          + '<span class="check"><svg viewBox="0 0 24 24"><path d="M5 12l4 4 10-10"/></svg></span></div>';
+      }).join('');
+      $('appList').innerHTML = html || '<div class="empty">没有匹配的应用</div>';
+    }
     $('appList').querySelectorAll('.approw').forEach(function (r) {
-      r.onclick = function (e) {
-        if (e.target.closest('.rst')) return;
-        var p = r.dataset.pkg;
-        if (S.selected[p]) delete S.selected[p]; else S.selected[p] = true;
-        saveSel();
-        r.classList.toggle('on');
-        $('selCount').textContent = selectedApps().length;
-        renderOverview();
-      };
+      r.classList.toggle('on', !!S.selected[r.dataset.pkg]);
     });
-    $('appList').querySelectorAll('.rst').forEach(function (b) {
-      b.onclick = function (e) {
-        e.stopPropagation();
-        var p = b.dataset.rst;
-        addLog('重启 ' + p + ' …');
-        native('restart', p).then(function (r) { addLog(cleanResp(r)); });
-      };
-    });
+    $('selCount').textContent = selectedApps().length;
+    applyAppFilter();
   }
 
   function propMatch(p) {
@@ -544,8 +539,8 @@
     if (S.filter === 'build' && k.indexOf('build.') !== 0) return false;
     if (S.filter === 'other' && (k.indexOf('ro.') === 0 || k.indexOf('build.') === 0)) return false;
     if (S.query) {
-      var q = S.query.toLowerCase();
-      if (k.toLowerCase().indexOf(q) < 0 && String(v).toLowerCase().indexOf(q) < 0) return false;
+      if (!p._s) p._s = (k + ' ' + v).toLowerCase();
+      if (p._s.indexOf(S.queryLower) < 0) return false;
     }
     return true;
   }
@@ -642,8 +637,32 @@
     if (g) { e.preventDefault(); go(g.dataset.goto); }
   });
 
-  $('appSearch').addEventListener('input', function (e) { S.appQuery = e.target.value.trim(); renderApps(); });
-  $('propSearch').addEventListener('input', function (e) { S.query = e.target.value.trim(); S.limit = PAGE; renderProps(); });
+  $('appList').addEventListener('click', function (e) {
+    var b = e.target.closest('.rst');
+    if (b) {
+      var p0 = b.dataset.rst;
+      addLog('重启 ' + p0 + ' …');
+      native('restart', p0).then(function (r) { addLog(cleanResp(r)); });
+      return;
+    }
+    var r = e.target.closest('.approw');
+    if (!r) return;
+    var p = r.dataset.pkg;
+    if (S.selected[p]) delete S.selected[p]; else S.selected[p] = true;
+    saveSel();
+    r.classList.toggle('on');
+    $('selCount').textContent = selectedApps().length;
+    renderOverview();
+  });
+  $('appSearch').addEventListener('input', function (e) { S.appQuery = e.target.value.trim(); applyAppFilter(); });
+  var propSearchTimer = 0;
+  $('propSearch').addEventListener('input', function (e) {
+    S.query = e.target.value.trim();
+    S.queryLower = S.query.toLowerCase();
+    S.limit = PAGE;
+    clearTimeout(propSearchTimer);
+    propSearchTimer = setTimeout(renderProps, 120);
+  });
   $('propFilters').addEventListener('click', function (e) {
     var b = e.target.closest('button'); if (!b) return;
     S.filter = b.dataset.f; S.limit = PAGE;

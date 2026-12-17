@@ -58,6 +58,8 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private final Map<String, String> iconCache = new HashMap<>();
+    private String appsJsonCache;
+    private long appsJsonAt;
     private final StringBuilder logBuf = new StringBuilder();
 
     @Override
@@ -120,6 +122,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String apps() {
             try {
+                long now = System.currentTimeMillis();
+                if (appsJsonCache != null && now - appsJsonAt < 10000) return appsJsonCache;
                 JSONArray out = new JSONArray();
                 PackageManager pm = getPackageManager();
                 Set<String> shown = new HashSet<>();
@@ -147,7 +151,9 @@ public class MainActivity extends Activity {
                     o.put("sys", (ai.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
                     out.put(o);
                 }
-                return out.toString();
+                appsJsonCache = out.toString();
+                appsJsonAt = System.currentTimeMillis();
+                return appsJsonCache;
             } catch (Throwable t) {
                 Log.e(TAG, "apps failed", t);
                 return "[]";
@@ -208,6 +214,21 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public String fieldmap() {
+            try {
+                File f = new File(getCacheDir(), "build_fields.map");
+                if (f.exists() && f.length() > 0) {
+                    String s = readAll(f);
+                    if (s != null && s.contains("MAP ")) return s;
+                }
+                InputStream in = getAssets().open("build_fields.map");
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+                in.close();
+                String s = new String(bos.toByteArray(), "UTF-8");
+                if (s.contains("MAP ")) return s;
+            } catch (Throwable ignored) { }
             return request("fieldmap", 20000);
         }
 
@@ -430,13 +451,20 @@ public class MainActivity extends Activity {
                         r = "ERR: " + t;
                     }
                     final String out = r == null ? "" : r;
+                    String q;
+                    try {
+                        q = "window.__cb&&window.__cb(" + JSONObject.quote(cbId) + ","
+                                + JSONObject.quote(out) + ")";
+                    } catch (Throwable t) {
+                        q = null;
+                    }
+                    final String jsCall = q;
+                    if (jsCall == null) return;
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             try {
-                                web.evaluateJavascript(
-                                        "window.__cb&&window.__cb(" + JSONObject.quote(cbId) + ","
-                                                + JSONObject.quote(out) + ")", null);
+                                web.evaluateJavascript(jsCall, null);
                             } catch (Throwable ignored) { }
                         }
                     });
@@ -457,13 +485,13 @@ public class MainActivity extends Activity {
             if (d instanceof BitmapDrawable) {
                 bm = ((BitmapDrawable) d).getBitmap();
             } else {
-                bm = Bitmap.createBitmap(96, 96, Bitmap.Config.ARGB_8888);
+                bm = Bitmap.createBitmap(64, 64, Bitmap.Config.ARGB_8888);
                 Canvas c = new Canvas(bm);
-                d.setBounds(0, 0, 96, 96);
+                d.setBounds(0, 0, 64, 64);
                 d.draw(c);
             }
-            if (bm.getWidth() > 96 || bm.getHeight() > 96) {
-                bm = Bitmap.createScaledBitmap(bm, 96, 96, true);
+            if (bm.getWidth() > 64 || bm.getHeight() > 64) {
+                bm = Bitmap.createScaledBitmap(bm, 64, 64, true);
             }
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             bm.compress(Bitmap.CompressFormat.PNG, 100, bos);
@@ -496,7 +524,7 @@ public class MainActivity extends Activity {
                 resp.delete();
                 return s;
             }
-            try { Thread.sleep(120); } catch (InterruptedException ignored) { }
+            try { Thread.sleep(40); } catch (InterruptedException ignored) { }
         }
         req.delete();
         return "超时：root 助手未响应（检查 /data/adb/service.d/gaiji_ctrld.sh）";
